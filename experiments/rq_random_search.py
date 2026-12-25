@@ -5,13 +5,18 @@ ASR_B / ASR_E / ASR_M at IoU threshold 0.25 (exact McNemar), SWTD over pairs whe
 searches yield a parseable output (Wilcoxon signed-rank), and SUT evaluations over all paired
 runs (Wilcoxon signed-rank). p-values are Holm-corrected per metric across configurations.
 
+LaTeX is only written once every NSGA-II run has a random search counterpart (a result or a
+failed baseline), so a partial sweep cannot end up in the paper; --allow-partial overrides this.
+
 Usage:
-    python -m experiments.rq_random_search --out-tex <paper>/tables/rq_random_search.tex
+    python -m experiments.rq_random_search --out-tex <paper>/tables/rq_random_search.tex \\
+        --out-numbers <paper>/tables/rq_random_search_numbers.tex
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -23,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from experiments.analysis.loader import (  # noqa: E402
     RANDOM_SEARCH_ROOT,
+    RESULTS_ROOT,
     load_all_results,
     success_only,
 )
@@ -39,6 +45,31 @@ SCENES = {"multi": "MC", "single/multi": "SC-MI", "single/solo": "SC-SI", "udaci
 KEY = ["model", "genome_mode", "obj_category", "folder_id"]
 ASR_COLS = ["asr_bbox", "asr_bbox_empty", "asr_bbox_empty_malformed"]
 ALPHA = 0.05
+
+
+# IoU the clean prediction needs for an input to be eligible (stored NSGA-II Driving runs: 0.25).
+DRIVING_GATE = 0.25
+
+
+def missing_runs(results_root: Path = RESULTS_ROOT, rs_root: Path = RANDOM_SEARCH_ROOT) -> list[Path]:
+    """Return the NSGA-II runs that random search has not covered yet.
+
+    A Driving baseline failure at or above the Driving gate was recorded with the stricter
+    ImageNet gate and still has to be rerun, so it counts as missing.
+    """
+    missing = []
+    for model in MODELS:
+        for path in (results_root / model).rglob("best_result.json"):
+            rel = path.parent.relative_to(results_root)
+            if (rs_root / rel / "best_result.json").exists():
+                continue
+            fail = rs_root / rel / "baseline_fail.json"
+            if fail.exists():
+                iou = json.loads(fail.read_text()).get("baseline_iou") or 0.0
+                if "udacity" not in rel.parts or iou < DRIVING_GATE:
+                    continue
+            missing.append(rel)
+    return missing
 
 
 def _prepare(df: pd.DataFrame) -> pd.DataFrame:
@@ -134,12 +165,10 @@ def to_latex(summary: pd.DataFrame) -> str:
     lines = [
         r"\begin{table}[t]",
         r"\centering",
-        r"\caption{NSGA-II (\tool) versus budget-matched random search (RS), paired by",
-        r"input and pooled over scene types. ASR columns as in \autoref{tab:rq1new};",
-        r"SWTD is averaged over pairs in which neither output is malformed;",
-        r"Evals is the mean number of SUT evaluations per run. Bold with $^{*}$ marks a",
-        r"significant difference (exact McNemar for ASR, Wilcoxon signed-rank otherwise;",
-        r"Holm-corrected per metric, $\alpha=0.05$).}",
+        r"\caption{\tool versus random search (RS) with the same evaluation budget, paired by",
+        r"input and pooled over scene types. SWTD covers pairs in which neither output is",
+        r"malformed. Bold with $^{*}$ marks the better value where the difference is",
+        r"significant (Holm-corrected, $\alpha=0.05$).}",
         r"\label{tab:random_search}",
         r"\setlength{\tabcolsep}{2.5pt}",
         r"\renewcommand{\arraystretch}{1.08}",
@@ -148,9 +177,9 @@ def to_latex(summary: pd.DataFrame) -> str:
         r"\begin{tabular}{llr cc cc cc cc}",
         r"\toprule",
         r"& & & \multicolumn{2}{c}{ASR$_B\uparrow$} & \multicolumn{2}{c}{ASR$_M\uparrow$}"
-        r" & \multicolumn{2}{c}{SWTD$\uparrow$} & \multicolumn{2}{c}{Evals$\downarrow$} \\",
+        r" & \multicolumn{2}{c}{SWTD$\uparrow$} & \multicolumn{2}{c}{\#Eval$\downarrow$} \\",
         r"\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}\cmidrule(lr){10-11}",
-        r"Model & Manip. & $n$ & GA & RS & GA & RS & GA & RS & GA & RS \\",
+        r"Model & Manip. & $n$ & \tool & RS & \tool & RS & \tool & RS & \tool & RS \\",
         r"\midrule",
     ]
     for m_i, (model, label) in enumerate(MODELS.items()):
@@ -182,11 +211,49 @@ def to_latex(summary: pd.DataFrame) -> str:
     return "\n".join(lines)
 
 
+def _significant(summary: pd.DataFrame, metric: str, higher_better: bool) -> tuple[int, int]:
+    """Count configurations in which NSGA-II / random search is significantly better."""
+    sig = summary[f"{metric}_padj"] < ALPHA
+    diff = summary[f"{metric}_ga"] - summary[f"{metric}_rs"]
+    diff = diff if higher_better else -diff
+    return int((sig & (diff > 0)).sum()), int((sig & (diff < 0)).sum())
+
+
+def to_macros(overall: pd.Series, pooled: pd.DataFrame, n_eligible: int) -> str:
+    r"""Return the \newcommand definitions for the numbers quoted in the paper's text."""
+    values = {
+        "rsPairs": f"{int(overall['n']):,}".replace(",", "{,}"),
+        "rsDropped": str(n_eligible - int(overall["n"])),
+        "rsConfigs": str(len(pooled)),
+    }
+    for name, metric, higher, fmt in [
+        ("Asr", "asr_bbox", True, "{:.3f}"),
+        ("AsrM", "asr_bbox_empty_malformed", True, "{:.3f}"),
+        ("Swtd", "swtd", True, "{:.3f}"),
+        ("Evals", "evals", False, "{:.0f}"),
+    ]:
+        values[f"rs{name}Most"] = fmt.format(overall[f"{metric}_ga"])
+        values[f"rs{name}Random"] = fmt.format(overall[f"{metric}_rs"])
+        ga_better, rs_better = _significant(pooled, metric, higher)
+        values[f"rs{name}SigMost"], values[f"rs{name}SigRandom"] = str(ga_better), str(rs_better)
+    lines = ["% Generated by experiments/rq_random_search.py; do not edit."]
+    lines += [rf"\newcommand{{\{k}}}{{{v}}}" for k, v in values.items()]
+    return "\n".join(lines) + "\n"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out-tex", type=Path, default=None)
     parser.add_argument("--out-csv", type=Path, default=Path("experiments/stats/rq_random_search.csv"))
+    parser.add_argument("--out-numbers", type=Path, default=None)
+    parser.add_argument("--allow-partial", action="store_true")
     args = parser.parse_args()
+
+    missing = missing_runs()
+    if missing:
+        print(f"WARNING: {len(missing)} NSGA-II runs have no random search counterpart yet")
+        if (args.out_tex or args.out_numbers) and not args.allow_partial:
+            raise SystemExit("Refusing to write LaTeX from a partial sweep (see --allow-partial).")
 
     paired = paired_frame()
     if paired.empty:
@@ -196,17 +263,10 @@ def main() -> None:
     per_scene["scene"] = per_scene["obj_category"].map(SCENES)
     overall = summarize(paired.assign(all="all"), ["all"])
     by_regime = summarize(paired, ["genome_mode"])
-    # "Hard" inputs: NSGA-II did not finish within its (random) initial population, i.e. the
-    # evolutionary operators were actually used. On the remaining inputs both searches evaluate
-    # the same kind of random first batch, so differences there are not attributable to search.
-    hard = paired[paired["generations_completed_ga"] > 1]
-    hard_pooled = summarize(hard, ["model", "genome_mode"]) if len(hard) else pd.DataFrame()
-    hard_regime = summarize(hard, ["genome_mode"]) if len(hard) else pd.DataFrame()
-    hard_overall = summarize(hard.assign(all="all"), ["all"]) if len(hard) else pd.DataFrame()
     drift = (paired["baseline_iou_ga"] - paired["baseline_iou_rs"]).abs()
     print("baseline IoU drift between runs (re-inference of the clean input): "
           f"mean |d|={drift.mean():.4f}, identical={np.mean(drift < 1e-4):.3f}")
-    print(f"paired runs: {len(paired)}, hard (NSGA-II > 1 generation): {len(hard)}")
+    print(f"paired runs: {len(paired)}")
     print("GPU-hours GA=%.1f RS=%.1f" % (paired["runtime_ga"].sum() / 3600,
                                          paired["runtime_rs"].sum() / 3600))
 
@@ -221,28 +281,14 @@ def main() -> None:
     print("== per scene ==\n",
           per_scene[["model", "genome_mode", "scene", *cols]].round(4).to_string(index=False))
 
-    if len(hard):
-        print("== HARD overall ==\n", hard_overall[cols].round(4).to_string(index=False))
-        print("== HARD by regime ==\n",
-              hard_regime[["genome_mode", *cols]].round(4).to_string(index=False))
-        print("== HARD pooled ==\n",
-              hard_pooled[["model", "genome_mode", *cols]].round(4).to_string(index=False))
-
     per_scene.to_csv(args.out_csv, index=False)
-    if len(hard):
-        hard_pooled.to_csv(args.out_csv.with_name(args.out_csv.stem + "_hard.csv"), index=False)
     if args.out_tex:
-        tex = to_latex(pooled)
-        if len(hard):
-            tex += "\n" + to_latex(hard_pooled).replace(
-                r"\label{tab:random_search}", r"\label{tab:random_search_hard}"
-            ).replace(
-                r"paired by" + "\n" + r"input and pooled over scene types.",
-                r"restricted to" + "\n" + r"inputs for which NSGA-II needed more than one"
-                r" generation (search beyond the random initial population), pooled over scene types.",
-            )
-        args.out_tex.write_text(tex)
+        args.out_tex.write_text(to_latex(pooled))
         print(f"Wrote {args.out_tex}")
+    if args.out_numbers:
+        n_eligible = len(success_only(load_all_results(models=list(MODELS))))
+        args.out_numbers.write_text(to_macros(overall.iloc[0], pooled, n_eligible))
+        print(f"Wrote {args.out_numbers}")
 
 
 if __name__ == "__main__":
