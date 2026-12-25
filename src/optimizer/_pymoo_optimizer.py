@@ -94,8 +94,6 @@ class PymooOptimizer(Optimizer):
 
         self._shape = solution_shape
         self._n_var = int(np.prod(solution_shape))
-        self._pymoo_algo = self._algorithm(**self._params, save_history=self._save_history)
-
         self._problem = Problem(
             n_var=self._n_var,
             n_obj=self._num_objectives,
@@ -103,11 +101,14 @@ class PymooOptimizer(Optimizer):
             xu=self._bounds[1],
             vtype=float,
         )
-        self._pymoo_algo.setup(self._problem, termination=NoTermination())
         self.reset()
 
     def reset(self) -> None:
-        """Resets the optimizer."""
+        """Reset to a fresh algorithm instance, discarding the evolved population."""
+        # ask() on a used algorithm returns offspring of its current population, so the algorithm
+        # has to be rebuilt to keep consecutive searches independent.
+        self._pymoo_algo = self._algorithm(**self._params, save_history=self._save_history)
+        self._pymoo_algo.setup(self._problem, termination=NoTermination())
         self._pop_current = self._pymoo_algo.ask()
         self._x_current = self._clip_to_bounds(self._pop_current.get("X"))
 
