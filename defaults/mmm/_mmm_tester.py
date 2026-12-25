@@ -91,6 +91,24 @@ class MMMTester(SMOO):
             return
         logging.info("Found %d valid sample folders.", len(all_samples))
 
+        if self._config.reference_save_as is not None:
+            reference_dir = (
+                script_dir
+                / "results"
+                / self._config.reference_save_as
+                / OUTPUT_BASE_DIRS[self._config.mode]
+            )
+            all_samples = [
+                s
+                for s in all_samples
+                if os.path.exists(os.path.join(reference_dir, s[1], s[2], "best_result.json"))
+            ]
+            logging.info(
+                "Restricted to %d samples with a reference result in %s.",
+                len(all_samples),
+                reference_dir,
+            )
+
         pending = []
         skipped = 0
         for folder_path, category, folder_id in all_samples:

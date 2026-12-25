@@ -20,3 +20,6 @@ class ExperimentConfig:
     min_bbox_area_fraction: float = 0.0
     min_perturbation_scale: float = 0.01
     solution_shape: Optional[tuple[int, ...]] = None
+    # If set, only samples with a best_result.json under this results root (same model/mode
+    # layout) are processed, i.e. inputs that passed the baseline filter in a reference run.
+    reference_save_as: Optional[str] = None

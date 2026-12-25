@@ -10,6 +10,8 @@ import pandas as pd
 
 RESULTS_ROOT = Path(__file__).parents[2] / "defaults" / "mmm" / "results"
 LEGACY_RESULTS_ROOT = Path(__file__).parents[2] / "results"
+RANDOM_SEARCH_DIRNAME = "random_search"
+RANDOM_SEARCH_ROOT = RESULTS_ROOT / RANDOM_SEARCH_DIRNAME
 
 IMG_CORRUPTIONS = [
     "elastic",
@@ -115,7 +117,9 @@ def _active_results_root() -> Path:
 
 def _discover_models(results_root: Path) -> list[str]:
     return sorted(
-        path.name for path in results_root.iterdir() if path.is_dir() and path.name != "selection"
+        path.name
+        for path in results_root.iterdir()
+        if path.is_dir() and path.name not in {"selection", RANDOM_SEARCH_DIRNAME}
     )
 
 
@@ -330,9 +334,14 @@ def _empty_results_frame() -> pd.DataFrame:
 def load_all_results(
     models: list[str] | None = None,
     include_baseline_fail: bool = True,
+    results_root: Path | None = None,
 ) -> pd.DataFrame:
-    """Load all best_result.json and optionally baseline_fail.json files."""
-    results_root = _active_results_root()
+    """Load all best_result.json and optionally baseline_fail.json files.
+
+    :param results_root: Root holding one directory per model; defaults to the NSGA-II
+        results. Pass ``RANDOM_SEARCH_ROOT`` to load the random search baseline.
+    """
+    results_root = Path(results_root) if results_root is not None else _active_results_root()
     if models is None:
         models = _discover_models(results_root)
 

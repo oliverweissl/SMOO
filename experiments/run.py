@@ -28,7 +28,7 @@ from pymoo.operators.crossover.sbx import SBX
 from pymoo.operators.mutation.pm import PM
 from defaults.logging_utils import setup_logging
 from src.objectives import CriterionCollection
-from src.optimizer import PymooOptimizer
+from src.optimizer import PymooOptimizer, RandomSearchOptimizer
 from src.sut import VLMSUT
 from experiments.config.models import MODEL_SPECS
 
@@ -40,6 +40,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--results-dir", default="results")
     parser.add_argument("--selection-dir", default="selection")
     parser.add_argument("--save-as", default=None)
+    parser.add_argument(
+        "--optimizer",
+        choices=["nsga2", "random"],
+        default="nsga2",
+        help="Search strategy. 'random' is the budget-matched random search baseline.",
+    )
+    parser.add_argument(
+        "--reference-save-as",
+        default=None,
+        help="Only process samples with a best_result.json in results/<this>/<mode> "
+        "(defaults to the VLM name for --optimizer random, i.e. pair with the NSGA-II run).",
+    )
     parser.add_argument("--seed", type=int, default=42669)
     parser.add_argument("--pop-size", type=int, default=50)
     parser.add_argument("--num-generations", type=int, default=100)
@@ -115,21 +127,34 @@ def main() -> None:
 
     ############# Instantiate Optimizer
     params = copy.deepcopy(PYMOO_NSGA2_DEFAULT_PARAMS)
-    params["algo_params"]["pop_size"] = args.pop_size
-    params["algo_params"]["sampling"] = BudgetAwareSampling(
-        args.budget_max, args.mode, image_dim, text_dim
-    )
-    params["algo_params"]["repair"] = BudgetRepair(args.budget_max, args.mode, image_dim, text_dim)
-    params["algo_params"]["crossover"] = SBX(prob=0.9, eta=15)
-    params["algo_params"]["mutation"] = PM(eta=20)
-    optimizer = PymooOptimizer(
-        bounds=params["bounds"],
-        algorithm=params["algorithm"],
-        algo_params=params["algo_params"],
-        num_objectives=objectives.num_objectives,
-        solution_shape=solution_shape,
-        save_history=False,
-    )
+    sampling = BudgetAwareSampling(args.budget_max, args.mode, image_dim, text_dim)
+    if args.optimizer == "random":
+        # Same candidate distribution as the NSGA-II initial population, same batch size and
+        # number of iterations (hence the same evaluation budget), but every batch is drawn
+        # independently instead of being produced by selection, crossover, and mutation.
+        optimizer = RandomSearchOptimizer(
+            bounds=params["bounds"],
+            num_objectives=objectives.num_objectives,
+            solution_shape=solution_shape,
+            batch_size=args.pop_size,
+            sampler=lambda n_samples, _n_var: sampling._do(None, n_samples),
+        )
+    else:
+        params["algo_params"]["pop_size"] = args.pop_size
+        params["algo_params"]["sampling"] = sampling
+        params["algo_params"]["repair"] = BudgetRepair(
+            args.budget_max, args.mode, image_dim, text_dim
+        )
+        params["algo_params"]["crossover"] = SBX(prob=0.9, eta=15)
+        params["algo_params"]["mutation"] = PM(eta=20)
+        optimizer = PymooOptimizer(
+            bounds=params["bounds"],
+            algorithm=params["algorithm"],
+            algo_params=params["algo_params"],
+            num_objectives=objectives.num_objectives,
+            solution_shape=solution_shape,
+            save_history=False,
+        )
 
     ############# Instantiate Early Termination
     early_termination = get_early_termination(
@@ -150,12 +175,15 @@ def main() -> None:
         budget_max=args.budget_max,
         baseline_iou=args.baseline_iou_min,
         mode=args.mode,
-        save_as=args.save_as or args.vlm,
+        save_as=args.save_as
+        or (f"random_search/{args.vlm}" if args.optimizer == "random" else args.vlm),
         results_dir=args.results_dir,
         selection_dir=args.selection_dir,
         max_resolution=args.max_resolution,
         min_bbox_area_fraction=args.min_bbox_area_fraction,
         solution_shape=solution_shape,
+        reference_save_as=args.reference_save_as
+        or (args.vlm if args.optimizer == "random" else None),
     )
 
     tester = MMMTester(
