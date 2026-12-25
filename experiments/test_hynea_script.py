@@ -142,7 +142,7 @@ if __name__ == "__main__":
     parser.add_argument("-g", "--generations", type=int, default=25)
     parser.add_argument("-p", "--pop_size", type=int, default=100)
     parser.add_argument("--sut", choices=IMAGENET_SUTS, default="default", help="ImageNet SUT.")
-    parser.add_argument("--lr", type=float, help="Overrides the initial learning rate.")
+    parser.add_argument("--lr", type=float, help="AdamW learning rate (OneCycle overrides it, starting at max_lr / 25).")
     parser.add_argument("--max_lr", type=float, help="Overrides the maximum learning rate.")
     parser.add_argument("--seed", type=int)
     parser.add_argument("--gpu", type=int, default=0)
