@@ -66,7 +66,7 @@ def main(cargs: Namespace) -> None:
 
             mix_size = (1, 15)
             manipulator = StyleGANManipulator(
-                "/home/weissl/Projects/SMOO/models/generators/imagenet256.pkl",
+                "models/generators/imagenet256.pkl",
                 device,
                 mix_size,
                 interpolate=True,
@@ -86,14 +86,13 @@ def main(cargs: Namespace) -> None:
             )
             mix_size = (0, 8)
             manipulator = StyleGANManipulator(
-                "/home/weissl/Projects/SMOO/models/generators/stylegan2-ffhq-1024x1024.pkl",
+                "models/generators/stylegan2-ffhq-1024x1024.pkl",
                 device,
                 mix_size,
                 interpolate=True,
                 batch_size=25,
             )
 
-            #early_termination = get_early_termination(OBJ[cargs.objective][1], lambda x: x < 0.5)
         case _:
             raise NotImplementedError(
                 f"Objective {cargs.objective} has no defined SUT and Manipulator in this experiment.")

@@ -10,49 +10,27 @@ from ._hypernet import HyperNet
 from .blocks import ZeroLinear
 
 
-def mean_flat(x: Tensor) -> Tensor:
-    """
-    Take the mean over all non-batch dimensions.
-
-    :param x: A tensor to average over.
-    :returns: The average of the tensor over all non-batch dimensions.
-    """
-    return torch.mean(x, dim=list(range(1, len(x.size()))))
-
-
 class SiTHyperNet(nn.Module, HyperNet):
     """A ControlNet-like implementation for SiT."""
 
-    _raw_y: bool
     use_checkpoints: bool = True
 
     def __init__(
         self,
         sit_model: SiT,
         control_shape: tuple[int, ...],
-        train_frac: Optional[float] = None,
-        raw_y: bool = False,
     ) -> None:
         """
         Initialize the SiTControlNet.
 
         :param sit_model: The underlying SiT model to control.
         :param control_shape: The shape of the control tokens to use. Should not include the batch dimension.
-        :param train_frac: The fraction of blocks to be trainable (Default: Encoder Depth of SiT.).
-        :param raw_y: if the y-Tensors parsed are raw class-conditions (True) or are already embedded (False) [Default: False].
         """
         super().__init__()
-        self._raw_y = raw_y
-        if train_frac is None:
-            self.cutoff = sit_model.encoder_depth
-        else:
-            assert 0 < train_frac <= 1, "Train fraction must be between 0 and 1."
-            self.cutoff = int(len(sit_model.blocks) * train_frac)
-            assert self.cutoff > 0, "Train fraction must be greater than 0."
         self.standardize_control = torch.nn.Tanh()
 
         """Define Control Blocks."""
-        self.control_layers = nn.ModuleList(deepcopy(sit_model.blocks[: self.cutoff]))
+        self.control_layers = nn.ModuleList(deepcopy(sit_model.blocks[: sit_model.encoder_depth]))
         module_list = []
         for block in self.control_layers:
             in_features = block.mlp.fc1.in_features
@@ -98,7 +76,7 @@ class SiTHyperNet(nn.Module, HyperNet):
         Full denoising process - used for end-to-end training.
 
         :param x: (N, C, H, W) tensor of spatial inputs (images or latent representations of images UNNORMALIZED).
-        :param y: (N) tensor of class labels.
+        :param y: (N, D) tensor of class embeddings.
         :param control: (N, *S) tensor of control tokens to use for the forward pass assumes range (-inf, inf).
         :param cfg: Classifier free guidance scale.
         :param guidance_bounds: For which timesteps guidance should be permitted.
@@ -110,14 +88,13 @@ class SiTHyperNet(nn.Module, HyperNet):
         device, dtype = x.device, x.dtype
         t_start, t_end = t_bounds
         time_inputs = torch.linspace(t_start, t_end, timesteps + 1, device=device, dtype=dtype)[1:]
-        y_embed = self._get_y_embed(y)
 
         if control.min() < -1.0 or control.max() > 1.0:
             control = self.standardize_control(control)
         cond = cfg > 1.0 and guidance_bounds[1] >= t_start > t_end >= guidance_bounds[0]
         if cond and y_null is not None:
             x = x.repeat(2, *([1] * (x.ndim - 1)))
-            y_embed = torch.cat((y_embed, y_null), dim=0)
+            y = torch.cat((y, y_null), dim=0)
             control = control.repeat(2, *([1] * (control.ndim - 1)))
 
         for t_cur, t_next in zip(time_inputs[:-1], time_inputs[1:]):
@@ -127,7 +104,7 @@ class SiTHyperNet(nn.Module, HyperNet):
             # To reduce computation-graph do not use inplace operations!
             t = t_cur.expand(x.size(0))
 
-            x, _ = self._denoise_step(x, t, y_embed, control)
+            x, _ = self._denoise_step(x, t, y, control)
 
             if cond:
                 x_cond, x_uncond = x.chunk(2)
@@ -138,15 +115,6 @@ class SiTHyperNet(nn.Module, HyperNet):
         return x.chunk(2)[0] if cond else x
 
     """Private methods in the ControlNet."""
-
-    def _get_y_embed(self, y: Tensor) -> Tensor:
-        """
-        Get y embedding based on configuration.
-
-        :param y: Input y tensor (raw classes or pre-embedded).
-        :returns: Y embedding tensor.
-        """
-        return self.base_model.y_embedder(y, self.training) if self._raw_y else y
 
     def _get_control_tokens(self, control: Tensor, x: Tensor) -> Tensor:
         """

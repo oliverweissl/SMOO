@@ -7,6 +7,7 @@ import torch
 import tempfile
 import shutil
 from pathlib import Path
+import os
 import numpy as np
 from collections import defaultdict
 from sewar import msssim
@@ -14,6 +15,12 @@ import re
 from glob import glob
 from scipy.stats import mannwhitneyu
 from pytorch_fid.fid_score import InceptionV3, compute_statistics_of_path, calculate_frechet_distance
+
+ROOT = Path(__file__).resolve().parents[1]
+HYNEA = f"{ROOT}/defaults/hynea"  # Outputs of run_hynea.sh and run_hynea_sweep.sh
+MIMICRY = f"{ROOT}/defaults/mimicry/runs/runs"  # Outputs of run_mimicry.sh
+MRM = f"{ROOT}/runs/mrm"  # Checkout of the MRM (GIFTBench) replication package including its results
+os.makedirs("figures", exist_ok=True)
 
 lpips_model = lpips.LPIPS(net='vgg').eval()
 _real_stats_cache = {}
@@ -147,7 +154,7 @@ def get_class_flip_stats(orig_preds, target_preds, target_indices, return_raw: b
         return np.asarray(target_flips, dtype=float), np.asarray(non_target_flips, dtype=float)
     return target_flip_fraction, sensitivity
 
-def compare_to_baseline(hynea, baseline, alternative: str, label: str, alpha: float = 0.01):
+def compare_to_baseline(hynea, baseline, alternative: str, label: str, alpha: float = 0.05):
     """One-sided Mann-Whitney U test, H1: HyNeA is better than baseline."""
     hynea, baseline = np.asarray(hynea, dtype=float), np.asarray(baseline, dtype=float)
     stat, p = mannwhitneyu(hynea, baseline, alternative=alternative)

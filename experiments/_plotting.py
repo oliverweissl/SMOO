@@ -1,13 +1,8 @@
 from typing import Optional
-import matplotlib.colors as mcolors
-from mpl_toolkits.axes_grid1.inset_locator import inset_axes
 from matplotlib.ticker import MaxNLocator
-from _analysis import extract_class, load_img, get_embeddings
+from _analysis import extract_class, load_img
 from PIL import Image
-from sklearn.decomposition import PCA
 
-from scipy.stats import gaussian_kde
-import torch
 import matplotlib.pyplot as plt
 from collections import defaultdict
 import cv2
@@ -145,113 +140,6 @@ def plot_examples(
 
     fig.subplots_adjust(left=0, right=1, top=1, bottom=0, wspace=0, hspace=0.02)
     plt.savefig(f"figures/{fig_name}.pdf", bbox_inches="tight", dpi=200, pad_inches=0)
-
-def plot_embedding_methods(
-        methods_embeddings: dict[str, tuple[list[str], list[str]]],
-        density: Optional[dict[str, list[str]]] = None,
-        fig_name: str="default",
-        crop_outliers: Optional[tuple[float, float, float, float]] = None,
-):
-    """
-    Plot origin/target embeddings for multiple methods.
-
-    :param methods_embeddings: dict of {method_name: (origins, targets)}
-                               origins/targets are [N, D] torch tensors
-    """
-    fig, ax = plt.subplots(figsize=(8, 8), facecolor="white")
-
-    # Collect all embeddings for joint PCA projection
-    all_embeds = torch.cat([torch.cat([get_embeddings(a), get_embeddings(b)]) for a, b in methods_embeddings.values()])
-
-    pca = PCA(n_components=2)
-    reduced = torch.tensor(pca.fit_transform(all_embeds))
-
-    x_all_only, y_all_only = reduced[:, 0].numpy(), reduced[:, 1].numpy()
-    x_all, y_all = x_all_only, y_all_only
-    if density:
-        all_density_pts = torch.cat([get_embeddings(v) for v in density.values()])
-        dens_2d = pca.transform(all_density_pts)
-        x_all = np.concatenate([x_all, dens_2d[:, 0]])
-        y_all = np.concatenate([y_all, dens_2d[:, 1]])
-
-    x_min, x_max = x_all.min(), x_all.max()
-    y_min, y_max = y_all.min(), y_all.max()
-
-    margin_x = (x_max - x_min) * 0.05
-    margin_y = (y_max - y_min) * 0.05
-    xi, yi = np.mgrid[x_min-margin_x:x_max+margin_x:200j, y_min-margin_y:y_max+margin_y:200j]
-
-    if density:
-        colors = plt.cm.Greys(np.linspace(0, 1, 7))
-        colors[0, -1] = 0.0  # set alpha of outermost level to 0
-        cmap_custom = mcolors.ListedColormap(colors)
-
-        for label, embeds in density.items():
-            emb = get_embeddings(embeds)
-            pts_2d = pca.transform(emb)
-            x, y = pts_2d[:, 0], pts_2d[:, 1]
-            kde = gaussian_kde(np.vstack([x, y]))
-            zi = kde(np.vstack([xi.ravel(), yi.ravel()])).reshape(xi.shape)
-            ax.contourf(xi, yi, zi, levels=7, cmap=cmap_custom, alpha=0.3)
-            ax.contour(xi, yi, zi, levels=7, colors="k", linewidths=0.5, alpha=0.7)
-
-            max_idx = np.unravel_index(np.argmax(zi), zi.shape)
-            peak_x, peak_y = xi[max_idx], yi[max_idx]
-            ax.text(
-                peak_x, peak_y, label,
-                ha='center', va='center', color='black', weight='bold'
-            )
-
-    offset = 0
-    for i, (method, (origins, _)) in enumerate(methods_embeddings.items()):
-        n = len(origins)
-        reduced_orig = reduced[offset : offset + n]
-        reduced_targ = reduced[offset + n : offset + 2 * n]
-        offset += 2 * n
-
-        ax.scatter(reduced_orig[:, 0], reduced_orig[:, 1], facecolors='none', edgecolors=COLORS[i], s=60, alpha=0.7)
-        ax.scatter(reduced_targ[:, 0], reduced_targ[:, 1], color=COLORS[i], s=60, label=method, alpha=0.7)
-
-    ax.scatter([], [], facecolors='none', edgecolors="grey", s=60, alpha=0.7, label="Origins")
-    ax.scatter([], [], facecolors="grey", edgecolors="grey", s=60, alpha=0.7, label="Targets")
-
-    ax.legend(title="Method", loc='lower right')
-
-    if crop_outliers:
-        x_lo, x_hi = np.percentile(x_all, crop_outliers[:2])
-        y_lo, y_hi = np.percentile(y_all, crop_outliers[2:])
-
-        mx = (x_hi - x_lo) * 0.05
-        my = (y_hi - y_lo) * 0.05
-        ax.set_xlim(x_lo-mx, x_hi+mx)
-        ax.set_ylim(y_lo-my, y_hi+my)
-
-        ax_in = inset_axes(ax, width="28%", height="28%", loc="upper right")
-
-        offset = 0
-        for i, (method, (origins, _)) in enumerate(methods_embeddings.items()):
-            n = len(origins)
-            ax_in.scatter(reduced[offset: offset+2*n, 0], reduced[offset: offset+2*n, 1], color=COLORS[i], s=20, alpha=0.7)
-            offset += 2 * n
-        ax_in.set_xticks([])
-        ax_in.set_yticks([])
-
-        for s in ax_in.spines.values():
-            s.set_linewidth(0.5)
-
-        ax_in.plot(
-            [x_lo, x_hi, x_hi, x_lo, x_lo],
-            [y_lo, y_lo, y_hi, y_hi, y_lo],
-            lw=1
-        )
-
-    ax.set_xticks([])
-    ax.set_yticks([])
-    for spine in ax.spines.values():
-        spine.set_visible(False)
-
-    ax.set_title("Embedding Projection (Origin vs Target)")
-    plt.savefig(f"figures/{fig_name}.pdf", bbox_inches="tight", dpi=200, transparent=True)
 
 def plot_examples_yolo(orig_paths, target_paths, sut, n_classes=10, fig_name="yolo_comp", top_k=5):
     """

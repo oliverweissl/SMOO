@@ -62,7 +62,7 @@ class HyNeATester(SMOO):
             manipulator=manipulator,
             optimizer=optimizer,
             objectives=objectives,
-            restrict_classes=config.restrict_classes,
+            restrict_classes=None,
             use_wandb=False,
         )
         self._sut.gradient_checkpointing(enable=True)
@@ -100,7 +100,7 @@ class HyNeATester(SMOO):
                 """
                 When using a Multi-Class classification system as our SUT, we do the following:
                 - Sort the initial prediction to find second most likely class
-                - Define target based, if targeted testing is wanted.
+                - Define this class as the target.
                 - Create a control signal to reflect the target behavior of the SUT.
                 - Define a early termination function that checks whether we predict the target.
                 - Define a target for the torch loss function to work properly.
@@ -108,7 +108,7 @@ class HyNeATester(SMOO):
                 initial_pred = torch.argsort(
                     initial_pred, descending=True
                 )  # Only used in multi-class classification
-                target = int(initial_pred[1].item()) if self._config.run_targeted else class_id
+                target = int(initial_pred[1].item())
                 control[:, target] = 1
 
                 found_solution_func = lambda curr: curr.argmax().item() == target
@@ -166,7 +166,7 @@ class HyNeATester(SMOO):
             best_fitness: dict[str, Any] = dict()
             iter_start = time()
             v_range = None
-            for i in range(self._config.generations * self._config.pop_size):  # * 100 is pop size
+            for i in range(self._config.generations * self._config.pop_size):
                 x_f = self._manipulator.manipulate(cand_list)
                 i_f = self._manipulator.get_images(x_f)
 
@@ -208,7 +208,7 @@ class HyNeATester(SMOO):
                 gen_data.append(row)
 
                 """Check conditions to either update best solution or terminate early."""
-                if self._dominates(results_detached, best_fitness, strategy="sum"):
+                if not best_fitness or sum(results_detached.values()) < sum(best_fitness.values()):
                     xf_best, if_best, yf_best = x_f.detach(), i_f.detach(), y_f.detach()
                     best_fitness = results_detached
 
@@ -315,34 +315,3 @@ class HyNeATester(SMOO):
                 raise ExceededIterationBudget(
                     "Maximum number of iterations reached in candidate generation."
                 )
-
-    @staticmethod
-    def _dominates(curr: dict[str, Any], best: dict[str, Any], strategy: str = "pareto") -> bool:
-        """
-        Check if current solution dominates previous one.
-
-        :param curr: The current solution.
-        :param best: The best solution.
-        :param strategy: The strategy to use (pareto, sum).
-        :return: True if the current solution dominates previous one.
-        :raises NotImplementedError: If strategy is not implemented.
-        """
-        if not best:
-            return True
-
-        curr_vals = torch.stack(
-            [v.detach() if torch.is_tensor(v) else torch.tensor(v) for v in curr.values()]
-        )
-        best_vals = torch.stack(
-            [v.detach() if torch.is_tensor(v) else torch.tensor(v) for v in best.values()]
-        )
-        # min all objectives
-        if strategy == "pareto":
-            better_or_equal: bool = (curr_vals <= best_vals).all().item()
-            strictly_better: bool = (curr_vals < best_vals).any().item()
-            return better_or_equal and strictly_better
-        elif strategy == "sum":
-            better: bool = (curr_vals.sum() < best_vals.sum()).item()
-            return better
-        else:
-            raise NotImplementedError(f"No strategy implemented for {strategy}")
