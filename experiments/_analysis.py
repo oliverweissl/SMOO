@@ -12,6 +12,7 @@ from collections import defaultdict
 from sewar import msssim
 import re
 from glob import glob
+from scipy.stats import mannwhitneyu
 from pytorch_fid.fid_score import InceptionV3, compute_statistics_of_path, calculate_frechet_distance
 
 lpips_model = lpips.LPIPS(net='vgg').eval()
@@ -112,7 +113,7 @@ def load_jsons(paths):
         rows.append({"file": p, **data})
     return pd.DataFrame(rows)
 
-def get_class_stats(orig_preds, target_preds):
+def get_class_stats(orig_preds, target_preds, return_raw: bool = False):
     orig = np.array(orig_preds)  # [N, C]
     target = np.array(target_preds)
 
@@ -122,11 +123,13 @@ def get_class_stats(orig_preds, target_preds):
 
 
     top1_target = np.argmax(target, axis=1)
-    not_top1 = (top1_target != top1_orig).mean()
-    as_top2 = (top1_target == top2_orig).mean()
-    return not_top1, 1-as_top2
+    not_top1 = (top1_target != top1_orig)
+    as_top2 = (top1_target == top2_orig)
+    if return_raw:
+        return not_top1.astype(float), (~as_top2).astype(float)
+    return not_top1.mean(), 1-as_top2.mean()
 
-def get_class_flip_stats(orig_preds, target_preds, target_indices):
+def get_class_flip_stats(orig_preds, target_preds, target_indices, return_raw: bool = False):
     orig = np.array(orig_preds)
     target = np.array(target_preds)
     flips = np.sign(orig) != np.sign(target)
@@ -140,7 +143,17 @@ def get_class_flip_stats(orig_preds, target_preds, target_indices):
         non_target_flips.append(f.mean())
     sensitivity = np.mean(non_target_flips)
 
+    if return_raw:
+        return np.asarray(target_flips, dtype=float), np.asarray(non_target_flips, dtype=float)
     return target_flip_fraction, sensitivity
+
+def compare_to_baseline(hynea, baseline, alternative: str, label: str, alpha: float = 0.01):
+    """One-sided Mann-Whitney U test, H1: HyNeA is better than baseline."""
+    hynea, baseline = np.asarray(hynea, dtype=float), np.asarray(baseline, dtype=float)
+    stat, p = mannwhitneyu(hynea, baseline, alternative=alternative)
+    verdict = "SIGNIFICANT" if p < alpha else "not significant"
+    print(f"\t{label}: HyNeA n={len(hynea)} vs baseline n={len(baseline)}, U={stat:.1f}, p={p:.4g} ({verdict} at alpha={alpha})")
+    return stat, p
 
 def get_yolo_class_stats(orig_preds, target_preds, target_indices, top_k=5):
     """
