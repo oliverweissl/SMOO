@@ -1,6 +1,6 @@
 # HyNeA: HyperNet-Adaptation for Diffusion-Based Test Case Generation
 
-HyNeA generates test images that make a vision model fail. It adapts a small control network on top of a pretrained diffusion model, separately for each test case. This is the replication package of the paper, built on the [SMOO](https://github.com/oliverweissl/SMOO) framework.
+HyNeA generates test images that make a vision model fail. It adapts a small control network on top of a pretrained diffusion model, separately for each test case. This is the replication package of the paper, built on the SMOO framework.
 
 **You need:** Linux, conda, an NVIDIA GPU (we used a 48 GB L40S), and about 30 GB of disk space.
 
@@ -8,7 +8,7 @@ Prefer to let a coding agent do it? Jump to [Ask my agent to set it up](#ask-my-
 
 ## Setup
 
-Run all commands from the repository root.
+Download this repository, then run all commands from its root folder.
 
 **1. Create the environment**
 ```bash
@@ -82,10 +82,11 @@ PYTHONPATH=. jupyter lab
 
 ## Ask my agent to set it up
 
-Open this repository in a coding agent such as Claude Code and paste:
+Download this repository yourself, open its folder in a coding agent such as Claude Code, and paste:
 
 ```text
-Set up this replication package by following README.md.
+Set up this replication package by following README.md. The repository is already
+downloaded and you are in its root folder, so do not clone anything.
 
 1. Check the requirements: Linux, conda, an NVIDIA GPU with enough free memory
    (nvidia-smi) and about 30 GB of free disk space. Tell me if something is missing.
