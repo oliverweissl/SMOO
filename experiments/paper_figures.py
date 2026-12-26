@@ -23,6 +23,8 @@ OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "figures"
 # One color per method; the same values are defined in the paper's main.tex.
 COLORS = {"hynea": "#1f5fae", "mimicry": "#d9661f", "mrm": "#1b9e82"}
 NAMES = {"hynea": "HyNeA", "mimicry": "Mimicry", "mrm": "GIFTbench"}
+# Measures of our approach get their own colors and markers, since the colors above stand for methods.
+MEASURES = {"Runtime": ("#6a4ce2", "o"), "MS-SSIM": ("#a87900", "s"), "FID": ("#d6457f", "^"), "Human realism": ("#444444", "D")}
 INK, MUTED, GRID, BOX = "#191919", "#666666", "#e3e3e3", "#ffd400"
 TEXT_WIDTH = 5.48  # inches, acmsmall
 
@@ -40,68 +42,58 @@ mpl.rcParams.update({
 SELECTED = {"ImageNet": 1e-4, "CelebA": 4e-4, "Driving": 4e-3}
 
 
-def _errorbar(ax, x, values):
-    """Mean with 25th-75th percentile."""
-    mean = np.array([np.mean(v) for v in values])
-    low, high = (np.array([np.percentile(v, p) for v in values]) for p in (25, 75))
-    ax.errorbar(x, mean, yerr=[np.maximum(mean - low, 0), np.maximum(high - mean, 0)], fmt="-o",
-                color=COLORS["hynea"], lw=1.3, ms=3.2, elinewidth=0.7, capsize=1.5, capthick=0.7)
-
-
 def plot_sweep(data):
     """
-    (a) Small multiples: one column per task, one row per measure, never two y-scales in one panel.
-    (b) Human realism on ImageNet, by learning rate and by FID.
+    (a) One panel per task: all measures relative to their maximum, so that they share one y-scale.
+    (b) Inverted FID and human realism on ImageNet, both scaled to their range, to show how far they agree.
     """
-    height = 2.75
+    height = 1.85
     fig = plt.figure(figsize=(TEXT_WIDTH, height))
-    left = fig.add_gridspec(3, 3, left=0.085, right=0.655, top=0.865, bottom=0.125, hspace=0.2, wspace=0.24)
-    right = fig.add_gridspec(2, 1, left=0.765, right=0.975, top=0.865, bottom=0.125, hspace=0.62, height_ratios=[1, 1.75])
-    axes = np.array([[fig.add_subplot(left[r, c]) for c in range(3)] for r in range(3)])
+    axes = fig.add_gridspec(1, 3, left=0.075, right=0.715, top=0.735, bottom=0.185, wspace=0.12).subplots(sharey=True)
+    corr_ax = fig.add_axes([0.8, 0.185, 0.195, 0.55])
 
-    def shade(ax, task):
-        ax.axvspan(SELECTED[task] / 1.7, SELECTED[task] * 1.7, color=COLORS["hynea"], alpha=0.16, lw=0)
+    def line(ax, x, y, measure, spread=None):
+        color, marker = MEASURES[measure]
+        if spread is not None:
+            ax.fill_between(x, *spread, color=color, alpha=0.13, lw=0)
+        ax.plot(x, y, marker=marker, color=color, lw=1.3, ms=3.4, mec="white", mew=0.4, label=measure)
+
+    def style(ax, task):
+        ax.axvspan(SELECTED[task] / 1.7, SELECTED[task] * 1.7, color="#8a8a8a", alpha=0.22, lw=0, zorder=0)
+        ax.set(xscale="log", title=task, ylim=(-0.03, 1.06), yticks=[0, 0.5, 1])
+        ax.set_xticks([1e-6, 1e-4, 1e-2] if task != "Driving" else [1e-4, 1e-2, 1])
         ax.minorticks_off()
         ax.grid(axis="x", visible=False)
 
-    for col, (task, rows) in enumerate(data.items()):
+    for ax, (task, rows) in zip(axes, data.items()):
         x = [r["lr_max"] for r in rows]
-        _errorbar(axes[0, col], x, [r["runtime"] for r in rows])
-        _errorbar(axes[1, col], x, [r["ms_ssim"] for r in rows])
-        axes[2, col].plot(x, [r["fid"] for r in rows], "-o", color=COLORS["hynea"], lw=1.3, ms=3.2)
-        axes[0, col].set(title=task, yscale="log", ylim=(5, 6000), yticks=[10, 100, 1000])
-        axes[1, col].set(ylim=(0, 1.03), yticks=[0, 0.5, 1])
-        axes[2, col].set(ylim=(150, 530), yticks=[200, 350, 500])
-        for row, ax in enumerate(axes[:, col]):
-            ax.set_xscale("log")
-            ax.set_xticks([1e-6, 1e-4, 1e-2] if task != "Driving" else [1e-4, 1e-2, 1])
-            ax.tick_params(labelbottom=row == 2, labelleft=col == 0)
-            shade(ax, task)
-    for ax, label in zip(axes[:, 0], ("Runtime (s) ↓", "MS-SSIM ↑", "FID ↓")):
-        ax.set_ylabel(label)
-    fig.align_ylabels(axes[:, 0])
-    axes[2, 1].set_xlabel("Maximum learning rate")
+        for key, measure in (("runtime", "Runtime"), ("ms_ssim", "MS-SSIM")):
+            mean = np.array([np.mean(r[key]) for r in rows])
+            low, high = (np.array([np.percentile(r[key], p) for r in rows]) for p in (25, 75))
+            line(ax, x, mean / mean.max(), measure, (np.minimum(low, mean) / mean.max(), np.maximum(high, mean) / mean.max()))
+        fid = np.array([r["fid"] for r in rows])
+        line(ax, x, fid / fid.max(), "FID")
+        style(ax, task)
+    axes[0].set_ylabel("Share of maximum")
+    axes[1].set_xlabel("Maximum learning rate")
 
     rows = data["ImageNet"]
-    fid, realism = [r["fid"] for r in rows], [np.mean(r["realism"]) for r in rows]
+    x = [r["lr_max"] for r in rows]
+    fid, realism = np.array([r["fid"] for r in rows]), np.array([np.mean(r["realism"]) for r in rows])
     r, rho = pearsonr(fid, realism), spearmanr(fid, realism)
     print(f"FID vs. realism: Pearson {r.statistic:.3f} (p={r.pvalue:.2g}), Spearman {rho.statistic:.3f} (p={rho.pvalue:.2g})")
-    by_rate, by_fid = fig.add_subplot(right[0]), fig.add_subplot(right[1])
-    _errorbar(by_rate, [r["lr_max"] for r in rows], [r["realism"] for r in rows])
-    by_rate.set(xscale="log", ylim=(0, 1.03), yticks=[0, 0.5, 1], xlabel="Maximum learning rate", ylabel="Realism ↑", title="ImageNet")
-    by_rate.set_xticks([1e-6, 1e-4, 1e-2])
-    shade(by_rate, "ImageNet")
-    used = [r["lr_max"] == SELECTED["ImageNet"] for r in rows]
-    by_fid.scatter(np.array(fid)[used], np.array(realism)[used], s=95, color=COLORS["hynea"], alpha=0.2, lw=0)
-    by_fid.scatter(fid, realism, s=16, color=COLORS["hynea"], edgecolor="white", linewidth=0.5, zorder=3)
-    for x, y, row in zip(fid, realism, rows):
-        if row["lr_max"] > 9e-4:
-            name = {1e-3: "$10^{-3}$", 3e-3: r"$3{\cdot}10^{-3}$", 1e-2: "$10^{-2}$"}[row["lr_max"]]
-            by_fid.annotate(name, (x, y), (-5, -2), textcoords="offset points", ha="right", fontsize=6.5)
-    by_fid.set(xlabel="FID ↓", ylabel="Realism ↑", ylim=(0, 0.8), yticks=[0, 0.25, 0.5, 0.75], xlim=(250, 405), xticks=[260, 330, 400])
-    fig.align_ylabels([by_rate, by_fid])
-    for x, label in ((0.37, "(a) Trade-off per task"), (0.87, "(b) Human ratings")):
-        fig.text(x, 0.97, label, ha="center", va="center", fontsize=7.5, fontweight="bold")
+    line(corr_ax, x, (fid.max() - fid) / np.ptp(fid), "FID")
+    line(corr_ax, x, (realism - realism.min()) / np.ptp(realism), "Human realism")
+    style(corr_ax, "ImageNet")
+    corr_ax.set(ylabel="Scaled to range", xlabel="Maximum learning rate")
+    corr_ax.text(0.04, 0.06, f"Pearson {abs(r.statistic):.2f}\nSpearman {abs(rho.statistic):.2f}", transform=corr_ax.transAxes, fontsize=6.5)
+
+    legend = dict(ncol=3, loc="center", frameon=False, fontsize=6.5, handlelength=1.6, columnspacing=1.2, handletextpad=0.4)
+    fig.legend(*axes[0].get_legend_handles_labels(), bbox_to_anchor=(0.395, 0.875), **legend)
+    handles, _ = corr_ax.get_legend_handles_labels()
+    fig.legend(handles, ["FID (inverted)", "Realism"], bbox_to_anchor=(0.88, 0.875), **{**legend, "columnspacing": 0.7})
+    for x, label in ((0.395, "(a) Trade-off per task"), (0.88, "(b) FID vs. humans")):
+        fig.text(x, 0.965, label, ha="center", va="center", fontsize=7.5, fontweight="bold")
     fig.savefig(OUT / "sweep_tradeoff.pdf")
 
 
