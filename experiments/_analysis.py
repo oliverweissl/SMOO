@@ -225,32 +225,36 @@ def extract_class(path, mrm=False):
     return path.split("_")[-1].split(".")[0] if mrm else None
 
 def align_mrm_lists(origins: list[str], targets: list[str]) -> tuple[list[str], list[str]]:
-    """Aligns and sorts origins and targets by 'image_<A>_X<B>' key."""
-    origin_map = defaultdict(list)
-    target_map = defaultdict(list)
+    """Pair origins and targets by class and image index, reruns of a case use the newest target."""
+    def key(p: str) -> tuple[int, int]:
+        name = Path(p).name
+        return int(re.search(r'_X(\d+)', name).group(1)), int(re.search(r'image_(\d+)_', name).group(1))
 
-    # Build multi-entry maps
-    for p in origins:
-        key = extract_class(p)
-        if key:
-            origin_map[key].append(p)
-
-    for p in targets:
-        key = extract_class(p)
-        if key:
-            target_map[key].append(p)
-
-    # Get shared keys (only ones with both origin and target)
+    origin_map = {key(p): p for p in origins}
+    target_map = {}
+    for p in sorted((p for p in targets if Path(p).name.startswith("image_")), key=os.path.getmtime):
+        target_map[key(p)] = p
     shared_keys = sorted(set(origin_map) & set(target_map))
+    return [origin_map[k] for k in shared_keys], [target_map[k] for k in shared_keys]
 
-    aligned_origins, aligned_targets = [], []
-    for key in shared_keys:
-        o_list, t_list = sorted(origin_map[key]), sorted(target_map[key])
-        n = min(len(o_list), len(t_list))
-        aligned_origins.extend(o_list[:n])
-        aligned_targets.extend(t_list[:n])
-
-    return aligned_origins, aligned_targets
+def match_mrm_preprocessing(origins: list[str], targets: list[str], transform, out_dir: str) -> tuple[list[str], list[str]]:
+    """
+    Make MRM ImageNet pairs comparable. MRM saves its outputs as classifier inputs (resized, cropped, normalized),
+    but its origins as full images. We undo the normalization and apply the same resize and crop to the origins.
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    mean, std = (np.array(v)[:, None, None] for v in (transform.mean, transform.std))
+    new_origins, new_targets = [], []
+    for i, (o, t) in enumerate(zip(origins, targets)):
+        origin = transforms.functional.resize(
+            Image.open(o).convert("RGB"), transform.resize_size, interpolation=transform.interpolation)
+        origin = transforms.functional.center_crop(origin, transform.crop_size)
+        target = (np.clip(np.load(t) * std + mean, 0, 1) * 255).round().astype(np.uint8)
+        new_origins.append(f"{out_dir}/origin_{i}.png")
+        new_targets.append(f"{out_dir}/target_{i}.png")
+        origin.save(new_origins[-1])
+        Image.fromarray(target.transpose(1, 2, 0)).save(new_targets[-1])
+    return new_origins, new_targets
 
 def get_fid(real_paths: list[str], fake_paths: list[str], device: str = None, batch_size:int=128) -> float:
     if device is None:
