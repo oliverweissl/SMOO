@@ -49,8 +49,21 @@ def _errorbar(ax, x, values):
 
 
 def plot_sweep(data):
-    """Small multiples: one column per task, one row per measure, never two y-scales in one panel."""
-    fig, axes = plt.subplots(3, 3, figsize=(TEXT_WIDTH * 0.69, 2.75), sharex="col")
+    """
+    (a) Small multiples: one column per task, one row per measure, never two y-scales in one panel.
+    (b) Human realism on ImageNet, by learning rate and by FID.
+    """
+    height = 2.75
+    fig = plt.figure(figsize=(TEXT_WIDTH, height))
+    left = fig.add_gridspec(3, 3, left=0.085, right=0.655, top=0.865, bottom=0.125, hspace=0.2, wspace=0.24)
+    right = fig.add_gridspec(2, 1, left=0.765, right=0.975, top=0.865, bottom=0.125, hspace=0.62, height_ratios=[1, 1.75])
+    axes = np.array([[fig.add_subplot(left[r, c]) for c in range(3)] for r in range(3)])
+
+    def shade(ax, task):
+        ax.axvspan(SELECTED[task] / 1.7, SELECTED[task] * 1.7, color=COLORS["hynea"], alpha=0.16, lw=0)
+        ax.minorticks_off()
+        ax.grid(axis="x", visible=False)
+
     for col, (task, rows) in enumerate(data.items()):
         x = [r["lr_max"] for r in rows]
         _errorbar(axes[0, col], x, [r["runtime"] for r in rows])
@@ -58,38 +71,38 @@ def plot_sweep(data):
         axes[2, col].plot(x, [r["fid"] for r in rows], "-o", color=COLORS["hynea"], lw=1.3, ms=3.2)
         axes[0, col].set(title=task, yscale="log", ylim=(5, 6000), yticks=[10, 100, 1000])
         axes[1, col].set(ylim=(0, 1.03), yticks=[0, 0.5, 1])
-        axes[2, col].set(ylim=(150, 530), yticks=[200, 350, 500], xscale="log")
-        axes[2, col].set_xticks([1e-6, 1e-4, 1e-2] if task != "Driving" else [1e-4, 1e-2, 1], minor=False)
+        axes[2, col].set(ylim=(150, 530), yticks=[200, 350, 500])
         for row, ax in enumerate(axes[:, col]):
-            ax.minorticks_off()
-            ax.grid(axis="x", visible=False)
-            ax.axvspan(SELECTED[task] / 1.7, SELECTED[task] * 1.7, color=COLORS["hynea"], alpha=0.16, lw=0)
-            if col:
-                ax.tick_params(labelleft=False)
-    axes[0, 0].text(SELECTED["ImageNet"], 5200, "used", ha="center", va="top", fontsize=6.5, color=INK)
+            ax.set_xscale("log")
+            ax.set_xticks([1e-6, 1e-4, 1e-2] if task != "Driving" else [1e-4, 1e-2, 1])
+            ax.tick_params(labelbottom=row == 2, labelleft=col == 0)
+            shade(ax, task)
     for ax, label in zip(axes[:, 0], ("Runtime (s) ↓", "MS-SSIM ↑", "FID ↓")):
         ax.set_ylabel(label)
     fig.align_ylabels(axes[:, 0])
     axes[2, 1].set_xlabel("Maximum learning rate")
-    fig.tight_layout(pad=0.2, h_pad=0.6, w_pad=0.6)
-    fig.savefig(OUT / "sweep_tradeoff.pdf")
 
-
-def plot_fid_realism(rows):
+    rows = data["ImageNet"]
     fid, realism = [r["fid"] for r in rows], [np.mean(r["realism"]) for r in rows]
     r, rho = pearsonr(fid, realism), spearmanr(fid, realism)
     print(f"FID vs. realism: Pearson {r.statistic:.3f} (p={r.pvalue:.2g}), Spearman {rho.statistic:.3f} (p={rho.pvalue:.2g})")
-    fig, ax = plt.subplots(figsize=(TEXT_WIDTH * 0.29, 2.75))
-    ax.scatter(fid, realism, s=20, color=COLORS["hynea"], edgecolor="white", linewidth=0.6, zorder=3)
+    by_rate, by_fid = fig.add_subplot(right[0]), fig.add_subplot(right[1])
+    _errorbar(by_rate, [r["lr_max"] for r in rows], [r["realism"] for r in rows])
+    by_rate.set(xscale="log", ylim=(0, 1.03), yticks=[0, 0.5, 1], xlabel="Maximum learning rate", ylabel="Realism ↑", title="ImageNet")
+    by_rate.set_xticks([1e-6, 1e-4, 1e-2])
+    shade(by_rate, "ImageNet")
+    used = [r["lr_max"] == SELECTED["ImageNet"] for r in rows]
+    by_fid.scatter(np.array(fid)[used], np.array(realism)[used], s=95, color=COLORS["hynea"], alpha=0.2, lw=0)
+    by_fid.scatter(fid, realism, s=16, color=COLORS["hynea"], edgecolor="white", linewidth=0.5, zorder=3)
     for x, y, row in zip(fid, realism, rows):
-        if row["lr_max"] == SELECTED["ImageNet"]:
-            ax.annotate("used", (x, y), (-5, -2), textcoords="offset points", ha="right", fontsize=6.5)
-        elif row["lr_max"] >= 9e-4:
-            ax.annotate(f"$10^{{{round(np.log10(row['lr_max']))}}}$" if row["lr_max"] != 3e-3 else r"$3{\cdot}10^{-3}$",
-                        (x, y), (-5, -3), textcoords="offset points", ha="right", fontsize=6.5)
-    ax.set(xlabel="FID ↓", ylabel="Human realism ↑", ylim=(0, 0.8), xlim=(232, 410), xticks=[250, 325, 400], title="ImageNet")
-    fig.tight_layout(pad=0.2)
-    fig.savefig(OUT / "fid_realism.pdf")
+        if row["lr_max"] > 9e-4:
+            name = {1e-3: "$10^{-3}$", 3e-3: r"$3{\cdot}10^{-3}$", 1e-2: "$10^{-2}$"}[row["lr_max"]]
+            by_fid.annotate(name, (x, y), (-5, -2), textcoords="offset points", ha="right", fontsize=6.5)
+    by_fid.set(xlabel="FID ↓", ylabel="Realism ↑", ylim=(0, 0.8), yticks=[0, 0.25, 0.5, 0.75], xlim=(250, 405), xticks=[260, 330, 400])
+    fig.align_ylabels([by_rate, by_fid])
+    for x, label in ((0.37, "(a) Trade-off per task"), (0.87, "(b) Human ratings")):
+        fig.text(x, 0.97, label, ha="center", va="center", fontsize=7.5, fontweight="bold")
+    fig.savefig(OUT / "sweep_tradeoff.pdf")
 
 
 def plot_examples():
@@ -133,5 +146,4 @@ if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
     sweep = json.loads((HERE / "RQ4_sweep.json").read_text())
     plot_sweep(sweep)
-    plot_fid_realism(sweep["ImageNet"])
     plot_examples()
