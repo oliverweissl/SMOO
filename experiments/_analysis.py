@@ -18,7 +18,7 @@ from pytorch_fid.fid_score import InceptionV3, compute_statistics_of_path, calcu
 
 ROOT = Path(__file__).resolve().parents[1]
 HYNEA = f"{ROOT}/defaults/hynea"  # Outputs of run_hynea.sh and run_hynea_sweep.sh
-MIMICRY = f"{ROOT}/defaults/mimicry/runs/runs"  # Outputs of run_mimicry.sh
+MIMICRY = os.environ.get("MIMICRY_RUNS", f"{ROOT}/defaults/mimicry/runs/runs")  # Outputs of run_mimicry.sh
 MRM = f"{ROOT}/runs/mrm"  # Checkout of the MRM (GIFTBench) replication package including its results
 os.makedirs("figures", exist_ok=True)
 
