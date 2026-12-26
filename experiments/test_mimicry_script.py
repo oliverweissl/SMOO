@@ -21,6 +21,7 @@ from defaults.mimicry import ExperimentConfig, MimicryTester
 from src.objectives.image_criteria import MatrixDistance
 from src.objectives.classifier_criteria import TorchLossCriterion
 from defaults.optimizer_configs import PYMOO_AGE_MOEA_DEFAULT_PARAMS
+from torchvision.transforms import Resize
 from torchvision.models import wide_resnet50_2, vit_l_16, efficientnet_v2_m
 
 from models.predictors.attributes_classifier import AttributeClassifier
@@ -79,9 +80,10 @@ def main(cargs: Namespace) -> None:
             )
 
             sut = BinaryClassifierSUT(
-                model=aclass,
+                # StyleGAN renders 1024px, the classifier degenerates there. HyNeA evaluates it on 256px.
+                model=torch.nn.Sequential(Resize((256, 256), antialias=True), aclass),
                 device=device,
-                batch_size=25,
+                batch_size=cargs.batch_size,
                 apply_sigmoid=False,
             )
             mix_size = (0, 8)
@@ -90,7 +92,7 @@ def main(cargs: Namespace) -> None:
                 device,
                 mix_size,
                 interpolate=True,
-                batch_size=25,
+                batch_size=cargs.batch_size,
             )
 
         case _:
@@ -119,7 +121,7 @@ def main(cargs: Namespace) -> None:
         classes=cargs.classes,
         samples_per_class=cargs.num_samples,
         generations=cargs.generations,
-        save_as=f"runs/mimicry_{cargs.objective}" + ("" if cargs.sut == "default" else f"_{cargs.sut}"),
+        save_as=f"{cargs.run_dir}/mimicry_{cargs.objective}" + ("" if cargs.sut == "default" else f"_{cargs.sut}"),
     )
 
     tester = MimicryTester(
@@ -148,6 +150,8 @@ if __name__ == "__main__":
     parser.add_argument("--sut", type=str, default="default")
     parser.add_argument("-p", "--pop_size", type=int, default=100)
     parser.add_argument("-o", "--objective", type=str, default="dta", choices=OBJ.keys())
+    parser.add_argument("--run_dir", type=str, default="runs", help="Folder in defaults/mimicry/runs.")
+    parser.add_argument("--batch_size", type=int, default=25, help="Images rendered at once (CelebA), lower it to save memory.")
     parser.add_argument("--gpu", type=int, default=0)
 
     args = parser.parse_args()

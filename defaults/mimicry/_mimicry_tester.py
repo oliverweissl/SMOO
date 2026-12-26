@@ -120,7 +120,7 @@ class MimicryTester(SMOO):
 
             """Specific logic for torch-loss based objectives and logit based termination."""
             if isinstance(self._sut, ClassifierSUT):
-                target = int(initial_pred[1].item())
+                target_label = target = int(initial_pred[1].item())
                 # Terminates early if the prediction is the target.
                 self.found_solution_func = lambda curr: (curr.argmax() == target).any().item()
                 self.loss_target = torch.tensor([target], device=w0_ys.device)
@@ -128,6 +128,8 @@ class MimicryTester(SMOO):
                 control = (w0_ys > 0).float()
                 target = 1 - control[:, class_idx].float()
                 control[:, class_idx] = target
+                # The target seed must differ in the tested attribute, not in the second highest logit.
+                target_label = class_idx
                 self.loss_target = control
 
                 # Terminates early if the sign flipped.
@@ -143,7 +145,7 @@ class MimicryTester(SMOO):
                 if validity_domain
                 else self._generate_seeds(
                     self._num_ws,
-                    initial_pred[1].item() if self._config.conditional else -1,
+                    target_label if self._config.conditional else -1,
                     exclude=exclude,
                     prev_pred=w0_ys,
                 )
@@ -157,7 +159,7 @@ class MimicryTester(SMOO):
                 for tensor in w0_tensors
             ]
             wsc = [
-                MixCandidate(label=initial_pred[1].item(), w_tensor=tensor) for tensor in wn_tensors
+                MixCandidate(label=target_label, w_tensor=tensor) for tensor in wn_tensors
             ]
             candidates = MixCandidateList(*w0c, *wsc)
 
@@ -225,7 +227,7 @@ class MimicryTester(SMOO):
                 "w0_predictions": w0_ys.cpu().squeeze().tolist(),
                 "wn_predictions": wn_ys.cpu().squeeze().tolist(),
                 "budget_used": budget_used,
-                "expected_target": initial_pred[1].item(),
+                "expected_target": target_label,
                 "seed": seeds[sample_id],
             }
 
@@ -238,6 +240,15 @@ class MimicryTester(SMOO):
                     stats[f"best_{ind}_y_hat"] = preds[ind].tolist()
                     stats[f"best_{ind}_solution"] = self._optimizer.get_x_current()[ind].tolist()
                     stats[f"best_{ind}_fitness"] = [fitness[i][ind] for i in range(len(fitness))]
+            elif isinstance(self._sut, BinaryClassifierSUT) and self.found_solution_func(preds):
+                """Save the fittest individual that flipped the attribute, as it ended the search."""
+                flipped = (preds[:, class_idx] > 0).float().eq(target).cpu().numpy()
+                total = np.sum([np.asarray(f, dtype=float).reshape(-1) for f in fitness], axis=0)
+                ind = int(np.where(flipped, total, np.inf).argmin())
+                self._save_tensor_as_image(images[ind], log_dir + "/best_0.png")
+                stats["best_0_y_hat"] = preds[ind].tolist()
+                stats["best_0_solution"] = self._optimizer.get_x_current()[ind].tolist()
+                stats["best_0_fitness"] = [float(np.asarray(f).reshape(-1)[ind]) for f in fitness]
             else:
                 """If no termination condition was met, we save the best candidates."""
                 for i, bc in enumerate(self._optimizer.best_candidates):
@@ -252,7 +263,7 @@ class MimicryTester(SMOO):
             )
             if wn_images.shape[0] > 0:
                 self._save_tensor_as_image(
-                    wn_images[0], log_dir + f"/target_{initial_pred[1].item()}.png"
+                    wn_images[0], log_dir + f"/target_{target_label}.png"
                 )
 
             # Save stats as JSON

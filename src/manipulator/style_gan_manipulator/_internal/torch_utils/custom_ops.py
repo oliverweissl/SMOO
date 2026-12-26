@@ -8,7 +8,6 @@
 
 import glob
 import hashlib
-import importlib
 import os
 import re
 import shutil
@@ -146,7 +145,7 @@ def get_plugin(module_name, sources, headers=None, source_dir=None, **build_kwar
             cached_sources = [
                 os.path.join(cached_build_dir, os.path.basename(fname)) for fname in sources
             ]
-            torch.utils.cpp_extension.load(
+            module = torch.utils.cpp_extension.load(
                 name=module_name,
                 build_directory=cached_build_dir,
                 verbose=verbose_build,
@@ -154,12 +153,9 @@ def get_plugin(module_name, sources, headers=None, source_dir=None, **build_kwar
                 **build_kwargs,
             )
         else:
-            torch.utils.cpp_extension.load(
+            module = torch.utils.cpp_extension.load(
                 name=module_name, verbose=verbose_build, sources=sources, **build_kwargs
             )
-
-        # Load.
-        module = importlib.import_module(module_name)
 
     except:
         if verbosity == "brief":
