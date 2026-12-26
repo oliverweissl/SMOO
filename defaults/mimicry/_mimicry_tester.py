@@ -121,8 +121,8 @@ class MimicryTester(SMOO):
             """Specific logic for torch-loss based objectives and logit based termination."""
             if isinstance(self._sut, ClassifierSUT):
                 target_label = target = int(initial_pred[1].item())
-                # Terminates early if the prediction is the target.
-                self.found_solution_func = lambda curr: (curr.argmax() == target).any().item()
+                # Marks the individuals that are predicted as the target.
+                self.flipped_func = lambda curr: curr.argmax(dim=1) == target
                 self.loss_target = torch.tensor([target], device=w0_ys.device)
             elif isinstance(self._sut, BinaryClassifierSUT):
                 control = (w0_ys > 0).float()
@@ -132,10 +132,8 @@ class MimicryTester(SMOO):
                 target_label = class_idx
                 self.loss_target = control
 
-                # Terminates early if the sign flipped.
-                self.found_solution_func = (
-                    lambda curr: (curr[:, class_idx] > 0).float().eq(target).any().item()
-                )
+                # Marks the individuals where the sign flipped.
+                self.flipped_func = lambda curr: (curr[:, class_idx] > 0).float().eq(target)
 
             exclude = (
                 [initial_pred[0].item()] if (unique_generation and class_idx != -1) else list()
@@ -240,9 +238,9 @@ class MimicryTester(SMOO):
                     stats[f"best_{ind}_y_hat"] = preds[ind].tolist()
                     stats[f"best_{ind}_solution"] = self._optimizer.get_x_current()[ind].tolist()
                     stats[f"best_{ind}_fitness"] = [fitness[i][ind] for i in range(len(fitness))]
-            elif isinstance(self._sut, BinaryClassifierSUT) and self.found_solution_func(preds):
-                """Save the fittest individual that flipped the attribute, as it ended the search."""
-                flipped = (preds[:, class_idx] > 0).float().eq(target).cpu().numpy()
+            elif self.flipped_func(preds).any():
+                """Save the fittest individual that reached the target, as it ended the search."""
+                flipped = self.flipped_func(preds).cpu().numpy()
                 total = np.sum([np.asarray(f, dtype=float).reshape(-1) for f in fitness], axis=0)
                 ind = int(np.where(flipped, total, np.inf).argmin())
                 self._save_tensor_as_image(images[ind], log_dir + "/best_0.png")
@@ -337,7 +335,8 @@ class MimicryTester(SMOO):
         )
 
         early_term, term_cond = self._early_termination(results)
-        found_solution = self.found_solution_func(predictions)
+        # Terminates early if any individual reached the target.
+        found_solution = self.flipped_func(predictions).any().item()
         self._term_early = early_term or found_solution
         if early_term and (term_cond is not None):
             logging.info(f"Early termination condition met by: {term_cond.sum()} individuals")

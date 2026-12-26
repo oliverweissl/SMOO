@@ -63,6 +63,7 @@ def main(cargs: Namespace) -> None:
             sut = ClassifierSUT(
                 model=model,
                 device=device,
+                batch_size=cargs.batch_size,
             )
 
             mix_size = (1, 15)
@@ -71,6 +72,7 @@ def main(cargs: Namespace) -> None:
                 device,
                 mix_size,
                 interpolate=True,
+                batch_size=cargs.batch_size,
             )
 
         case "custom_binary":
@@ -151,7 +153,7 @@ if __name__ == "__main__":
     parser.add_argument("-p", "--pop_size", type=int, default=100)
     parser.add_argument("-o", "--objective", type=str, default="dta", choices=OBJ.keys())
     parser.add_argument("--run_dir", type=str, default="runs", help="Folder in defaults/mimicry/runs.")
-    parser.add_argument("--batch_size", type=int, default=25, help="Images rendered at once (CelebA), lower it to save memory.")
+    parser.add_argument("--batch_size", type=int, default=25, help="Images rendered at once, lower it to save memory.")
     parser.add_argument("--gpu", type=int, default=0)
 
     args = parser.parse_args()
