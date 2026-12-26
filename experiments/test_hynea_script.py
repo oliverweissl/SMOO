@@ -45,6 +45,12 @@ TASKS = {
 }
 
 
+# Learning rate for optimizing the starting noise, constant as in the reference code of
+# Direct Noise Optimization (Tang et al., ICML 2025), which also uses AdamW.
+NOISE_LR = 1e-2
+CONTROL_MODES = {"noise": "off", "no_control": "no_control"}
+
+
 def set_seed(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
@@ -55,13 +61,16 @@ def set_seed(seed: int) -> None:
     torch.backends.cudnn.deterministic = True
 
 
-def get_components(task: str, sut_name: str, device: torch.device):
+def get_components(task: str, sut_name: str, device: torch.device, ablation: str = "none"):
     """Get the SUT and the matching manipulator for a task."""
     if task == "custom":
         model, weights = IMAGENET_SUTS[sut_name]
         sut = ClassifierSUT(model=model(weights=weights), device=device, require_grad=True)
         manipulator = SitHyNeAManipulator(
-            model_file="models/generators/ldm_im.pt", device=device, control_shape=(1000,)
+            model_file="models/generators/ldm_im.pt",
+            device=device,
+            control_shape=(1000,),
+            control_mode=CONTROL_MODES.get(ablation, "full"),
         )
     elif task == "custom_binary":
         model = AttributeClassifier()
@@ -97,16 +106,18 @@ def main(cargs: Namespace) -> None:
         set_seed(cargs.seed)
 
     loss_fn, (lr, max_lr) = TASKS[cargs.objectives]
-    sut, manipulator = get_components(cargs.objectives, cargs.sut, device)
+    sut, manipulator = get_components(cargs.objectives, cargs.sut, device, cargs.ablation)
     objectives = CriterionCollection(
         MatrixDistance(return_tensor=True), TorchLossCriterion(loss_fn=loss_fn)
     )
+    optimize_noise = cargs.ablation == "noise"
+    skip = 1 if cargs.ablation == "no_fidelity" else 0  # The fidelity loss comes first.
     optimizer = TorchModelOptimizer(
         grad_optimizer=AdamW,
-        grad_optimizer_params={"lr": cargs.lr or lr},
+        grad_optimizer_params={"lr": cargs.lr or (NOISE_LR if optimize_noise else lr)},
         num_objectives=objectives.num_objectives,
-        loss_reductor=lambda x: torch.cat([f.flatten() for f in x if f.numel() > 0]).sum(),
-        scheduler=OneCycleLR,
+        loss_reductor=lambda x: torch.cat([f.flatten() for f in x[skip:] if f.numel() > 0]).sum(),
+        scheduler=None if optimize_noise else OneCycleLR,
         scheduler_params={
             "max_lr": cargs.max_lr or max_lr,
             "total_steps": cargs.generations * cargs.pop_size,
@@ -116,12 +127,16 @@ def main(cargs: Namespace) -> None:
     save_as = f"{cargs.path}runs/hynea_{cargs.objectives}"
     save_as += "" if cargs.sut == "default" else f"_{cargs.sut}"
     save_as += "" if cargs.seed is None else f"_seed_{cargs.seed}"
+    save_as += "" if cargs.case_seed is None else f"_ablation_{cargs.ablation}"
     config = ExperimentConfig(
         classes=cargs.classes,
         samples_per_class=cargs.num_samples,
         generations=cargs.generations,
         pop_size=cargs.pop_size,
         save_as=save_as,
+        max_steps=cargs.max_steps,
+        case_seed=cargs.case_seed,
+        optimize_noise=optimize_noise,
     )
 
     HyNeATester(
@@ -147,4 +162,15 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int)
     parser.add_argument("--gpu", type=int, default=0)
     parser.add_argument("--path", default="", help="Prefix for the output directory.")
-    main(parser.parse_args())
+    parser.add_argument(
+        "--ablation",
+        choices=["none", "noise", "no_fidelity", "no_control"],
+        default="none",
+        help="ImageNet only: optimize the starting noise instead of the HyperNet, drop the fidelity loss, or drop the control input.",
+    )
+    parser.add_argument("--case_seed", type=int, help="Seed every test case, needed to compare ablations.")
+    parser.add_argument("--max_steps", type=int, help="Stop after this many steps, keeps the schedule.")
+    args = parser.parse_args()
+    if args.ablation != "none" and (args.objectives != "custom" or args.case_seed is None):
+        parser.error("--ablation needs -o custom and --case_seed.")
+    main(args)

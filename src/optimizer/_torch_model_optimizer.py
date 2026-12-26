@@ -85,8 +85,9 @@ class TorchModelOptimizer(Optimizer):
         """
         self.reset()
         self._grad_optimizer = self._grad_optimizer_t(new_params, **self._grad_optimizer_p)
-        if self._scheduler_t:
-            self._scheduler = self._scheduler_t(self._grad_optimizer, **self._scheduler_p)
+        self._scheduler = (
+            self._scheduler_t(self._grad_optimizer, **self._scheduler_p) if self._scheduler_t else None
+        )
 
     def reset(self) -> None:
         """Reset the learner to the default."""

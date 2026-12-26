@@ -81,6 +81,9 @@ class HyNeATester(SMOO):
             self._config.classes, range(self._config.samples_per_class)
         ):
             logging.info(f"Test class {class_id}, sample idx {sample_idx}.")
+            if self._config.case_seed is not None:
+                torch.manual_seed(self._config.case_seed + 1000 * class_id + sample_idx)
+                self._manipulator.make_fresh_hyper_net()
 
             try:
                 cand_i, y0, i0 = self._find_valid_candidate(
@@ -155,7 +158,11 @@ class HyNeATester(SMOO):
                 )
 
             """Here we initialize a fresh optimizer for the candidate."""
-            self._optimizer.init_new(self._manipulator.hyper_net.trainable_parameters())
+            if self._config.optimize_noise:
+                cand_i.xt = torch.nn.Parameter(cand_i.xt[:1].clone())
+                self._optimizer.init_new([cand_i.xt])
+            else:
+                self._optimizer.init_new(self._manipulator.hyper_net.trainable_parameters())
 
             cand_i.control = control
             cand_list = DiffusionCandidateList(cand_i)
@@ -166,7 +173,9 @@ class HyNeATester(SMOO):
             best_fitness: dict[str, Any] = dict()
             iter_start = time()
             v_range = None
-            for i in range(self._config.generations * self._config.pop_size):
+            n_steps = self._config.generations * self._config.pop_size
+            success = False
+            for i in range(min(n_steps, self._config.max_steps or n_steps)):
                 x_f = self._manipulator.manipulate(cand_list)
                 i_f = self._manipulator.get_images(x_f)
 
@@ -215,6 +224,7 @@ class HyNeATester(SMOO):
                 if found_solution_func(y_f_eval):
                     xf_best, if_best, yf_best = x_f.detach(), i_f.detach(), y_f.detach()
                     best_fitness = results_detached
+                    success = True
                     logging.info(f"Found solution after {i} steps")
                     break
                 del x_f, i_f, y_f
@@ -226,6 +236,10 @@ class HyNeATester(SMOO):
                 "y_0": y0.cpu().detach().squeeze().tolist(),
                 "y_hat": yf_best.cpu().squeeze().tolist(),
                 "budget_used": budget,
+                "success": success,
+                "class_id": class_id,
+                "sample_idx": sample_idx,
+                "target": int(target),
             }
 
             log_dir = os.path.join(script_dir, f"{self._config.save_as}/class_{class_id}_{time()}")

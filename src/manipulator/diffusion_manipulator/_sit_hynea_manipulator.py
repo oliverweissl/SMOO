@@ -37,6 +37,7 @@ class SitHyNeAManipulator(DiffusionManipulator):
         batch_size: int = 0,
         device: Optional[torch.device] = None,
         diffusion_steps: int = 50,
+        control_mode: str = "full",
     ) -> None:
         """
         Initialize the manipulator based on REPA-E diffusion models.
@@ -47,6 +48,7 @@ class SitHyNeAManipulator(DiffusionManipulator):
         :param batch_size: Batch size of operations (Default=0, takes all images at once).
         :param device: CUDA device to use if available.
         :param diffusion_steps: The number of diffusion steps to use.
+        :param control_mode: Which parts of the HyperNet are used, see SiTHyperNet.
         """
         self._device = prepare_cuda(device, True)
         self._batch_size = batch_size
@@ -68,6 +70,7 @@ class SitHyNeAManipulator(DiffusionManipulator):
 
         """ControlNet stuff."""
         self.control_shape = control_shape
+        self._control_mode = control_mode
         self.make_fresh_hyper_net()
         self._n_steps = diffusion_steps
 
@@ -77,7 +80,7 @@ class SitHyNeAManipulator(DiffusionManipulator):
             del self._hyper_net
             gc.collect()
             torch.cuda.empty_cache()
-        self._hyper_net = SiTHyperNet(self._model, self.control_shape)
+        self._hyper_net = SiTHyperNet(self._model, self.control_shape, self._control_mode)
         self._hyper_net.to(self._device)
 
     def get_diff_steps(

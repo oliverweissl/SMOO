@@ -19,14 +19,18 @@ class SiTHyperNet(nn.Module, HyperNet):
         self,
         sit_model: SiT,
         control_shape: tuple[int, ...],
+        control_mode: str = "full",
     ) -> None:
         """
         Initialize the SiTControlNet.
 
         :param sit_model: The underlying SiT model to control.
         :param control_shape: The shape of the control tokens to use. Should not include the batch dimension.
+        :param control_mode: "full" for HyNeA, "no_control" to drop the control input, "off" for the pretrained model only.
         """
         super().__init__()
+        assert control_mode in ("full", "no_control", "off"), f"Unknown mode {control_mode}."
+        self.control_mode = control_mode
         self.standardize_control = torch.nn.Tanh()
 
         """Define Control Blocks."""
@@ -142,13 +146,15 @@ class SiTHyperNet(nn.Module, HyperNet):
         :returns: Denoised output tensor and initial embedded x tensor.
         """
         x_embed = self.base_model.x_embedder(x) + self.base_model.pos_embed
-        control_tokens = self._get_control_tokens(control, x_embed)
-        x_control = x_embed + control_tokens
-
         t_embed = self.base_model.t_embedder(t)
         c = t_embed + y_embed
 
-        controlnet_outputs = self._control_forward(x_control, c)
+        controlnet_outputs = []
+        if self.control_mode != "off":
+            x_control = x_embed
+            if self.control_mode == "full":
+                x_control = x_embed + self._get_control_tokens(control, x_embed)
+            controlnet_outputs = self._control_forward(x_control, c)
         x = self._backbone_forward(controlnet_outputs, x_embed, c)
         x = self.base_model.final_layer(x, c)
         return self.base_model.unpatchify(x), x_embed
