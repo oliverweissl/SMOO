@@ -106,39 +106,38 @@ def plot_sweep(data):
 
 
 def plot_examples():
-    """Seed/result pairs of all methods, grouped by task."""
+    """Seed/result pairs of all methods. Left: ImageNet and CelebA, right: two objects for Driving."""
     boxes = json.loads((HERE / "examples/driving_boxes.json").read_text())
-    groups = [("CelebA", ["hynea", "mimicry", "mrm"], [("smiling", "Smiling"), ("bangs", "Bangs")]),
-              ("Driving", ["hynea", "mrm"], [("car", "Car"), ("trafficlight", "Traffic light")])]
-    s, gap, group_gap, label = 0.472, 0.025, 0.06, 0.13
-    height = 2 * (s + gap) + 0.42
+    blocks = [(["hynea", "mimicry", "mrm"], [("imagenet_teddybear", "ImageNet", "Teddy bear"), ("celeba_smiling", "CelebA", "Smiling")]),
+              (["hynea", "mrm"], [("driving_car", "Driving", "Car"), ("driving_trafficlight", "Driving", "Traffic light")])]
+    s, gap, group_gap, label, head = 0.457, 0.025, 0.06, 0.225, 0.3
+    height = 2 * s + gap + head
     fig = plt.figure(figsize=(TEXT_WIDTH, height))
     text = lambda x, y, t, **k: fig.text(x / TEXT_WIDTH, y / height, t, **{"ha": "center", "va": "center", "fontsize": 7, **k})
     x = 0.0
-    for task, methods, rows in groups:
+    for methods, rows in blocks:
         x += label
-        start = x
-        for r, (_, name) in enumerate(rows):
-            text(x - label / 2 - 0.01, height - 0.42 - r * (s + gap) - s / 2, name, rotation=90, fontsize=6.5)
+        for r, (_, task, target) in enumerate(rows):
+            y = height - head - r * (s + gap) - s / 2
+            text(x - 0.165, y, task, rotation=90, fontsize=6.5, fontweight="bold")
+            text(x - 0.06, y, target, rotation=90, fontsize=6, color=MUTED)
         for m in methods:
             width = 2 * s + gap
-            fig.add_artist(Rectangle((x / TEXT_WIDTH, (height - 0.285) / height), width / TEXT_WIDTH, 0.025 / height,
+            fig.add_artist(Rectangle((x / TEXT_WIDTH, (height - 0.165) / height), width / TEXT_WIDTH, 0.025 / height,
                                      color=COLORS[m], transform=fig.transFigure))
-            text(x + width / 2, height - 0.195, NAMES[m], fontweight="bold")
+            text(x + width / 2, height - 0.07, NAMES[m], fontweight="bold")
             for c, kind in enumerate(("seed", "result")):
                 left = x + c * (s + gap)
-                text(left + s / 2, height - 0.35, kind.capitalize(), fontsize=6.5, color=MUTED)
-                for r, (key, _) in enumerate(rows):
-                    ax = fig.add_axes([left / TEXT_WIDTH, (height - 0.42 - r * (s + gap) - s) / height, s / TEXT_WIDTH, s / height])
-                    image = f"{task.lower()}_{key}_{m}_{kind}"
+                text(left + s / 2, height - 0.23, kind.capitalize(), fontsize=6.5, color=MUTED)
+                for r, (key, _, _) in enumerate(rows):
+                    ax = fig.add_axes([left / TEXT_WIDTH, (height - head - r * (s + gap) - s) / height, s / TEXT_WIDTH, s / height])
+                    image = f"{key}_{m}_{kind}"
                     ax.imshow(Image.open(HERE / f"examples/{image}.jpg"), aspect="auto")
                     ax.axis("off")
                     for bx, by, bw, bh, _ in boxes.get(image, {}).get("boxes", []):
                         ax.add_patch(Rectangle((bx - bw / 2, by - bh / 2), bw, bh, fill=False, ec=BOX, lw=0.9))
             x += width + group_gap
-        text((start + x - group_gap) / 2, height - 0.06, task, fontsize=7.5)
-        x += 0.02
-    print("example figure uses", round(x, 2), "of", TEXT_WIDTH, "inches")
+    assert x - group_gap <= TEXT_WIDTH, x
     fig.savefig(OUT / "examples.pdf", dpi=600)
 
 
