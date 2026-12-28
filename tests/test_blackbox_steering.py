@@ -60,8 +60,8 @@ def test_contrast_lets_the_target_win():
     assert after[2] - after[0] == pytest.approx(0.5) and after[1] == 1
 
 
-@pytest.mark.parametrize("name", SPACES)
-def test_one_round_end_to_end(setup, name):
+@pytest.mark.parametrize("name, wanted", [*((s, None) for s in SPACES), ("lora", "last")])
+def test_one_round_end_to_end(setup, name, wanted):
     sampler, noise, y, spaces = setup
     head = nn.Linear(3 * 64, 20)
     decode = lambda l: torch.sigmoid(l[:, :3])
@@ -69,9 +69,12 @@ def test_one_round_end_to_end(setup, name):
     distance = lambda a, b: (a - b).abs().mean((1, 2, 3))
     image = decode(sampler(noise, y))
     logits = sut(image)[0]
-    args = Namespace(top=5, batch=8, samples=24, lpips=0.02, steps=[1.0, 2.0])
+    ranking = logits.argsort(descending=True).tolist()
+    wanted = ranking[-1] if wanted else None
+    args = Namespace(target=wanted, top=5, batch=8, samples=24, lpips=0.02, steps=[1.0, 2.0])
     common = (decode, sut, sut, distance, noise, y, logits, image, logits.argmax().item())
     r = run_case(spaces[name], *common, args, torch.Generator().manual_seed(0))
     assert len(r["margin"]) == 24 and r["queries"] == 32 and set(r["proposals"]) == {"projector", "shuffled", "evolution", "random"}
     assert 0.005 < torch.tensor(r["lpips"]).median() < 0.08
-    assert len(mix_classes(sampler, *common)["margin"]) == 10
+    assert r["target"] == (ranking[1] if wanted is None else wanted)
+    assert len(mix_classes(sampler, *common, wanted)["margin"]) == 10

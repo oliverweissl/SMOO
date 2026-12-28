@@ -18,10 +18,20 @@ CLASSES = [1, 2, 3, 4, 5, 6, 7, 8, 850, 963]
 SPACES = ["noise", "class", "shift", "lora"]
 
 
+def pick_target(logits, origin, wanted=None):
+    """The wanted class, or by default the most likely class besides the original one."""
+    if wanted is not None:
+        assert wanted != origin, "The target must differ from the original class."
+        return wanted
+    return next(c for c in logits.argsort(descending=True).tolist() if c != origin)
+
+
 def run_case(space, decode, sut, referee, distance, noise, y_emb, seed_logits, seed_image, origin, args, gen):
     """One round for one case: calibrate, sample, fit the projector, try the proposals."""
-    target = seed_logits.argsort(descending=True)[1].item()
+    target = pick_target(seed_logits, origin, args.target)
     classes = seed_logits.topk(args.top).indices
+    if target not in classes:  # The projector always sees the target.
+        classes[-1] = target
 
     def images(z):
         return torch.cat([decode(space(c, noise, y_emb)) for c in z.split(args.batch)])
@@ -74,9 +84,9 @@ def run_case(space, decode, sut, referee, distance, noise, y_emb, seed_logits, s
     }
 
 
-def mix_classes(sampler, decode, sut, referee, distance, noise, y_emb, seed_logits, seed_image, origin):
+def mix_classes(sampler, decode, sut, referee, distance, noise, y_emb, seed_logits, seed_image, origin, wanted=None):
     """Baseline without any search: move the class embedding towards the target class."""
-    target = seed_logits.argsort(descending=True)[1].item()
+    target = pick_target(seed_logits, origin, wanted)
     a = torch.linspace(0.1, 1, 10, device=noise.device, dtype=y_emb.dtype)[:, None]
     goal = sampler.model.y_embedder.embedding_table.weight[target]
     x = decode(sampler(noise.expand(10, -1, -1, -1), (1 - a) * y_emb + a * goal))
@@ -124,7 +134,7 @@ def main(args):
     spaces = [Space(s, sampler, args.k, args.depth, shift, tokens) for s in SPACES]
 
     for case in range(args.cases):
-        origin, gen = CLASSES[case % len(CLASSES)], torch.Generator(device).manual_seed(10**6 + case)
+        origin, gen = args.classes[case % len(args.classes)], torch.Generator(device).manual_seed(10**6 + case)
         for _ in range(100):  # The seed must be classified correctly by the SUT and the referee.
             noise = torch.randn(1, *shape, generator=gen, device=device)
             image = decode(sampler(noise, table[origin][None]))
@@ -136,7 +146,7 @@ def main(args):
             continue
         save_image(image, out / f"seed_{case}.png")
         common = (decode, sut, referee, distance, noise, table[origin][None], logits, image, origin)
-        jobs = [("class_mixing", lambda: mix_classes(sampler, *common))]
+        jobs = [("class_mixing", lambda: mix_classes(sampler, *common, args.target))]
         jobs += [(s.name, lambda s=s: run_case(s, *common, args, torch.Generator(device).manual_seed(case))) for s in spaces]
         for name, job in jobs:
             file = out / f"case_{case}_{name}.json"
@@ -149,12 +159,14 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--gpu", type=int, default=0)
     p.add_argument("--cases", type=int, default=10)
+    p.add_argument("--classes", type=int, nargs="+", default=CLASSES)
     p.add_argument("--samples", type=int, default=100)
     p.add_argument("--k", type=int, default=32)
     p.add_argument("--depth", type=int, default=8, help="Block whose output is used; aligned with DINOv2 in this SiT.")
     p.add_argument("--top", type=int, default=8, help="Number of classes the projector sees.")
     p.add_argument("--lpips", type=float, default=0.15, help="Median change of the samples.")
     p.add_argument("--steps", type=float, nargs="+", default=[1.0, 2.0, 3.0], help="Proposal length in sample lengths.")
+    p.add_argument("--target", type=int, help="ImageNet class to aim for, default: second most likely class of the seed.")
     p.add_argument("--basis", type=int, default=256, help="Generated images for the directions.")
     p.add_argument("--batch", type=int, default=16)
     p.add_argument("--out", default="defaults/hynea/runs/blackbox_space_test")
