@@ -15,11 +15,10 @@ import torch
 from torch.nn import BCEWithLogitsLoss, CrossEntropyLoss
 from torch.optim import AdamW
 from torch.optim.lr_scheduler import OneCycleLR
-from torchvision.models import efficientnet_v2_m, vit_l_16, wide_resnet50_2
 
 from defaults.hynea import ExperimentConfig, HyNeATester
 from defaults.logging_utils import setup_logging
-from models.predictors.attributes_classifier import AttributeClassifier
+from models.predictors.load import load_celeba_classifier, load_imagenet_classifier
 from src.manipulator.diffusion_manipulator import (
     LDMHyNeAManipulator,
     SDCNHyNeAManipulator,
@@ -30,12 +29,6 @@ from src.objectives.classifier_criteria import TorchLossCriterion
 from src.objectives.image_criteria import MatrixDistance
 from src.optimizer import TorchModelOptimizer
 from src.sut import BinaryClassifierSUT, ClassifierSUT, YoloSUT
-
-IMAGENET_SUTS = {
-    "default": (wide_resnet50_2, "IMAGENET1K_V2"),
-    "eff": (efficientnet_v2_m, "IMAGENET1K_V1"),
-    "vit": (vit_l_16, "IMAGENET1K_V1"),
-}
 
 # Per task: target loss and the learning-rate schedule (lr, max_lr) selected in RQ4.
 TASKS = {
@@ -64,8 +57,9 @@ def set_seed(seed: int) -> None:
 def get_components(task: str, sut_name: str, device: torch.device, ablation: str = "none"):
     """Get the SUT and the matching manipulator for a task."""
     if task == "custom":
-        model, weights = IMAGENET_SUTS[sut_name]
-        sut = ClassifierSUT(model=model(weights=weights), device=device, require_grad=True)
+        sut = ClassifierSUT(
+            model=load_imagenet_classifier(sut_name), device=device, require_grad=True
+        )
         manipulator = SitHyNeAManipulator(
             model_file="models/generators/ldm_im.pt",
             device=device,
@@ -73,12 +67,8 @@ def get_components(task: str, sut_name: str, device: torch.device, ablation: str
             control_mode=CONTROL_MODES.get(ablation, "full"),
         )
     elif task == "custom_binary":
-        model = AttributeClassifier()
-        model.load_state_dict(
-            torch.load("models/predictors/resnet_celeb_40_single.pth", weights_only=True)
-        )
         sut = BinaryClassifierSUT(
-            model=model, device=device, require_grad=True, apply_sigmoid=False
+            model=load_celeba_classifier(), device=device, require_grad=True, apply_sigmoid=False
         )
         manipulator = LDMHyNeAManipulator(
             control_shape=(40,),

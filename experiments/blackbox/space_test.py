@@ -1,6 +1,6 @@
 """Which small space steers the logits best for the same visual change? One round of samples per case and space, no search.
 
-SUT: WideResNet with the normalization it was trained with. A ViT only serves as referee for the original class.
+SUT: WideResNet with the preprocessing it was trained with. A ViT only serves as referee for the original class.
 The strength of every space is set per case so that the samples reach the same median LPIPS; this needs no SUT queries.
 """
 
@@ -101,10 +101,9 @@ def mix_classes(sampler, decode, sut, referee, distance, noise, y_emb, seed_logi
 
 def main(args):
     import lpips
-    from torchvision.models import vit_l_16, wide_resnet50_2
-    from torchvision.transforms.functional import normalize, resize
     from torchvision.utils import save_image
 
+    from models.predictors.load import load_imagenet_classifier
     from src.manipulator.diffusion_manipulator._load_models import load_default_sit
 
     device = torch.device(f"cuda:{args.gpu}")
@@ -112,16 +111,15 @@ def main(args):
     out.mkdir(parents=True, exist_ok=True)
     sit = load_default_sit("models/generators/ldm_im.pt", device)
     sampler = Sampler(sit.model)
-    norm = lambda x: normalize(x.float(), [0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
-    wrn, vit = (f(weights=w).eval().to(device) for f, w in ((wide_resnet50_2, "IMAGENET1K_V2"), (vit_l_16, "IMAGENET1K_V1")))
+    wrn, vit = (load_imagenet_classifier(name).eval().to(device) for name in ("default", "vit"))
     metric = lpips.LPIPS(net="vgg", verbose=False).eval().to(device)
 
     @torch.no_grad()
     def decode(z):
         return (sit.vae.decode(z / sit.latents_scale + sit.latents_bias).sample * 0.5 + 0.5).clamp(0, 1)
 
-    sut = torch.no_grad()(lambda x: wrn(norm(x)))
-    referee = torch.no_grad()(lambda x: vit(norm(resize(x, [224, 224], antialias=True))))
+    sut = torch.no_grad()(lambda x: wrn(x.float()))
+    referee = torch.no_grad()(lambda x: vit(x.float()))
     distance = torch.no_grad()(lambda a, b: metric(a * 2 - 1, b * 2 - 1).flatten())
     shape, table = (sit.in_channels, sit.latent_size, sit.latent_size), sit.model.y_embedder.embedding_table.weight
 

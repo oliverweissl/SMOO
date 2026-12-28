@@ -1,8 +1,8 @@
 #!/bin/bash
-# Mimicry baseline. Usage: [GPU=0] bash experiments/run_mimicry.sh imagenet|celeba
+# Mimicry baseline. Usage: [GPU=0] [RUN_DIR=runs] bash experiments/run_mimicry.sh imagenet|celeba
 set -e
 cd "$(dirname "$0")/.."
-run() { python experiments/test_mimicry_script.py -n 10 -g 25 -p 100 --gpu "${GPU:-0}" "$@"; }
+run() { python experiments/test_mimicry_script.py -n 10 -g 25 -p 100 --gpu "${GPU:-0}" --run_dir "${RUN_DIR:-runs}" "$@"; }
 
 case "$1" in
   imagenet) for sut in default eff vit; do run -o custom -c 1 2 3 4 5 6 7 8 850 963 --sut $sut; done ;;

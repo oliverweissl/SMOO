@@ -21,10 +21,8 @@ from defaults.mimicry import ExperimentConfig, MimicryTester
 from src.objectives.image_criteria import MatrixDistance
 from src.objectives.classifier_criteria import TorchLossCriterion
 from defaults.optimizer_configs import PYMOO_AGE_MOEA_DEFAULT_PARAMS
-from torchvision.transforms import Resize
-from torchvision.models import wide_resnet50_2, vit_l_16, efficientnet_v2_m
 
-from models.predictors.attributes_classifier import AttributeClassifier
+from models.predictors.load import load_celeba_classifier, load_imagenet_classifier
 
 from src.manipulator.style_gan_manipulator import StyleGANManipulator
 from src.objectives import CriterionCollection
@@ -51,17 +49,8 @@ def main(cargs: Namespace) -> None:
     """Instantiate SMOO components."""
     match cargs.objective:
         case "custom":
-            match cargs.sut:
-                case "default":
-                    model = wide_resnet50_2(weights="IMAGENET1K_V2")
-                case "vit":
-                    model = vit_l_16(weights="IMAGENET1K_V1")
-                case "eff":
-                    model = efficientnet_v2_m(weights="IMAGENET1K_V1")
-                case _:
-                    raise NotImplementedError(f"No SUT defined for {cargs.sut}")
             sut = ClassifierSUT(
-                model=model,
+                model=load_imagenet_classifier(cargs.sut),
                 device=device,
                 batch_size=cargs.batch_size,
             )
@@ -76,14 +65,8 @@ def main(cargs: Namespace) -> None:
             )
 
         case "custom_binary":
-            aclass = AttributeClassifier()
-            aclass.load_state_dict(
-                torch.load("models/predictors/resnet_celeb_40_single.pth", weights_only=True)
-            )
-
             sut = BinaryClassifierSUT(
-                # StyleGAN renders 1024px, the classifier degenerates there. HyNeA evaluates it on 256px.
-                model=torch.nn.Sequential(Resize((256, 256), antialias=True), aclass),
+                model=load_celeba_classifier(),
                 device=device,
                 batch_size=cargs.batch_size,
                 apply_sigmoid=False,
