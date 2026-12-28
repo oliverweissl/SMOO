@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Image realism rating</title>
+<meta name="claude:search" content="A short survey that shows pairs of generated images side by side. For each pair, a person picks the more realistic image and says whether each one still shows the named subject. Two large pictures on a plain grey ground with buttons below. Also: A/B image comparison, blind rating.">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#161616);--stage:light-dark(#e4e4e4,#262626);--ink:light-dark(#171717,#f0f0f0);--mute:light-dark(#595959,#b0b0b0);--line:light-dark(#8a8a8a,#777);--on:light-dark(#171717,#f0f0f0);--onink:light-dark(#fff,#161616)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif;overflow-x:clip}
+main{max-width:900px;margin:auto;padding:20px 16px 48px}
+h1{font-size:32px;line-height:1.1;margin:8px 0 14px}h2{font-size:18px;margin:18px 0 8px}p{max-width:68ch}
+.top{display:flex;justify-content:space-between;gap:12px;color:var(--mute);font-size:14px}
+progress{width:100%;height:6px;accent-color:var(--ink)}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;background:var(--stage);padding:12px;margin-top:12px}
+.pair img{width:100%;aspect-ratio:1;display:block}
+.pair div{text-align:center;font-weight:600}
+.row{display:flex;flex-wrap:wrap;gap:8px}.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+button{font:inherit;min-height:44px;padding:8px 16px;border:1px solid var(--line);background:none;color:inherit;border-radius:6px;cursor:pointer}
+button[aria-pressed=true],button.main{background:var(--on);color:var(--onink)}
+button:disabled{opacity:.4;cursor:default}button:focus-visible{outline:3px solid #3b82f6;outline-offset:2px}
+.nav{display:flex;justify-content:space-between;margin-top:26px}
+textarea{width:100%;height:140px;font:13px monospace;background:var(--bg);color:var(--ink)}
+#save{color:var(--mute);font-size:14px;min-height:22px}[hidden]{display:none!important}
+</style></head><body><main>
+<section id="intro"><h1>Which image looks more real?</h1>
+<p>You will see <b id="n"></b> pairs of computer-generated images. For each pair, answer two questions:</p>
+<ol><li>Which image looks more realistic, like a real photo?</li><li>Does each image still clearly show the named subject?</li></ol>
+<p>Go with your first impression. There are no right answers. It takes about 15 minutes, and you can stop and continue later in the same browser.</p>
+<p>Your answers are stored under your account on this page, so the owner of the page can tell which answers belong to one person. Only the answers and the display order are stored.</p>
+<button class="main" id="start">Start</button></section>
+<section id="rate" hidden><div class="top"><span id="pos"></span><span>Keys: 1 left, 2 no difference, 3 right</span></div><progress id="bar"></progress>
+<div class="pair"><div><img id="iL" alt="Left image">Left</div><div><img id="iR" alt="Right image">Right</div></div>
+<h2>Which image looks more realistic?</h2><div class="row" id="real"></div>
+<h2 id="q2"></h2><div class="two"><div><div>Left</div><div class="row" id="labL"></div></div><div><div>Right</div><div class="row" id="labR"></div></div></div>
+<div class="nav"><button id="back">Back</button><button class="main" id="next">Next</button></div></section>
+<section id="done" hidden><h1>Thank you, all pairs are rated</h1><p id="donemsg"></p>
+<div id="copybox"><button id="copy">Copy my answers</button><p></p><textarea id="out" readonly aria-label="Your answers"></textarea></div>
+<p><button id="review">Go back to the last pair</button></p></section>
+<p id="save" role="status"></p>
+</main><script>{
+const PAIRS=/*PAIRS*/[],IMG=/*IMAGES*/{},KEY='blind-rating-v1',$=i=>document.getElementById(i);
+let st={seed:Math.floor(Math.random()*2**31),i:0,answers:{},started:false};
+try{const s=JSON.parse(localStorage.getItem(KEY));if(s&&s.answers)st=s}catch{}
+let order=[],ref=null,busy=false,dirty=false;
+const rng=a=>()=>{a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
+const plan=()=>{const r=rng(st.seed);order=PAIRS.map(p=>({...p}));for(let i=order.length-1;i>0;i--){const j=Math.floor(r()*(i+1));[order[i],order[j]]=[order[j],order[i]]}
+ order.forEach(p=>{const [a,b]=p.images;[p.L,p.R]=r()<.5?[a,b]:[b,a]})};
+const full=a=>a&&a.real&&a.label&&Object.keys(a.label).length===2;
+const complete=()=>{const o={};for(const p of order)if(full(st.answers[p.id]))o[p.id]={...st.answers[p.id],left:p.L};return{seed:st.seed,answers:o}};
+const push=async()=>{if(!ref){return}if(busy){dirty=true;return}busy=true;try{await ref.set({...complete(),n:Object.keys(complete().answers).length});$('save').textContent='Saved.'}catch{$('save').textContent='Not saved online. At the end, copy your answers and send them to the person who invited you.';ref=null}busy=false;if(dirty){dirty=false;push()}};
+const keep=()=>{try{localStorage.setItem(KEY,JSON.stringify(st))}catch{}};
+const group=(el,opts,cur,fn)=>{el.replaceChildren(...opts.map(([v,t])=>{const b=document.createElement('button');b.textContent=t;b.setAttribute('aria-pressed',cur===v);b.onclick=()=>{fn(v);keep();draw()};return b}))};
+const show=n=>['intro','rate','done'].forEach(s=>$(s).hidden=s!==n);
+function draw(){
+ if(!st.started){show('intro');return}
+ if(st.i>=order.length){show('done');$('out').value=JSON.stringify(complete());$('copybox').hidden=!!ref;$('donemsg').textContent=ref?'Your answers are saved. You can close this page.':'Please copy your answers and send them to the person who invited you.';return}
+ show('rate');const p=order[st.i],a=st.answers[p.id]??={label:{}};
+ for(const s of'LR'){const src=IMG[p[s]];if($('i'+s).getAttribute('src')!==src)$('i'+s).src=src}
+ $('pos').textContent=`Pair ${st.i+1} of ${order.length}`;$('bar').max=order.length;$('bar').value=st.i;
+ $('q2').textContent=`Does the image still clearly show a ${p.name}?`.replace('a electric','an electric').replace('show a pizza','show pizza');
+ group($('real'),[[p.L,'Left'],['same','No difference'],[p.R,'Right']],a.real,v=>a.real=v);
+ for(const s of'LR')group($('lab'+s),[['yes','Yes'],['no','No'],['unsure','Not sure']],a.label[p[s]],v=>a.label[p[s]]=v);
+ $('next').disabled=!full(a);$('back').disabled=st.i===0;
+ }
+$('n').textContent=PAIRS.length;
+$('start').onclick=()=>{st.started=true;keep();draw()};
+$('next').onclick=()=>{st.i++;keep();push();draw();scrollTo(0,0)};
+$('back').onclick=$('review').onclick=()=>{st.i--;keep();draw()};
+$('copy').onclick=()=>navigator.clipboard.writeText($('out').value).then(()=>$('copy').textContent='Copied',()=>$('out').select());
+addEventListener('keydown',e=>{if($('rate').hidden||e.metaKey||e.ctrlKey||e.altKey)return;const k='123'.indexOf(e.key);if(e.key&&k>=0)$('real').children[k].click()});
+plan();draw();
+(async()=>{try{const[db,user]=await Promise.all([claude.use('db'),claude.use('user')]);const id=user&&await user.id();if(!db||!id)return;const r=db.doc('ratings/'+id),s=await r.get();
+ if(s.exists&&!s.metadata?.fromCache&&!Object.keys(st.answers).some(k=>full(st.answers[k]))){const d=s.data();st.seed=d.seed;st.answers={};for(const[k,v]of Object.entries(d.answers))st.answers[k]={real:v.real,label:{...v.label}};plan();const f=order.findIndex(p=>!full(st.answers[p.id]));st.i=f<0?order.length:f;keep()}
+ ref=r;if(Object.keys(complete().answers).length)push();draw()}catch{}})();
+}</script></body></html>
