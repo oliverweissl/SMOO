@@ -67,10 +67,23 @@ class RandomSearchOptimizer(Optimizer):
             )
         return self._clip_to_bounds(x)
 
-    def update(self) -> None:
-        """Draw a new independent batch of candidates."""
+    def update(self, batch: Optional[NDArray] = None) -> None:
+        """
+        Move on to a new independent batch of candidates.
+
+        :param batch: A batch from :meth:`draw_ahead`; a new one is drawn if None.
+        """
         logging.info("Drawing new random search batch...")
-        self._x_current = self._draw()
+        self._x_current = self._draw() if batch is None else batch.reshape(-1, self._n_var)
+
+    def draw_ahead(self) -> NDArray:
+        """
+        Draw the next batch without changing the current one.
+
+        :return: The batch as array of shape ``(batch_size, *solution_shape)``.
+        """
+        x = self._draw()
+        return x.reshape((x.shape[0], *self._shape))
 
     def get_x_current(self) -> NDArray:
         """

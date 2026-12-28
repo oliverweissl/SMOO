@@ -28,7 +28,7 @@ import pandas as pd
 from scipy.stats import binomtest, chi2, friedmanchisquare, ttest_ind_from_stats, wilcoxon
 
 sys.path.insert(0, str(Path(__file__).parents[2]))
-from experiments.analysis.loader import load_all_results, success_only
+from experiments.analysis.loader import load_nsga2, load_nsga2_interim, success_only
 from experiments.analysis.metrics import compute_image_metrics, compute_swtd, compute_text_metrics
 from experiments.analysis.termination import add_cumulative_asr_outcomes
 
@@ -42,8 +42,8 @@ KEY = ["model", "obj_category", "filename"]
 
 # ---------------------------------------------------------------- data
 
-def load() -> pd.DataFrame:
-    df = success_only(load_all_results(include_baseline_fail=True))
+def load(interim: bool = False) -> pd.DataFrame:
+    df = success_only(load_nsga2_interim()[0] if interim else load_nsga2())
     df = df[df["model"].isin(MODELS)].copy()
     df = compute_image_metrics(df)
     df = compute_text_metrics(df)
@@ -208,15 +208,16 @@ def summarise(res: pd.DataFrame, label: str) -> None:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(Path(__file__).parents[1] / "stats"))
+    ap.add_argument("--interim", action="store_true", help="first runs for models whose rerun is unfinished")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(exist_ok=True)
-    df = load()
+    df = load(args.interim)
 
     specs = {
         # RQ1
+        "asr": ("binary", MODES),
         "asr_bbox": ("binary", MODES),
-        "asr_bbox_empty": ("binary", MODES),
         "asr_bbox_empty_malformed": ("binary", MODES),
         "ms_ssim": ("cont", ["multi", "image"]),
         "ned": ("cont", ["multi", "text"]),

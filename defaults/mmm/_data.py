@@ -44,33 +44,6 @@ def extract_target_objects_from_ground_truth(ground_truth: dict[str, Any]) -> li
     return target_objects
 
 
-def _normalise_label(label: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", label.lower()).strip()
-
-
-def _labels_match(pred_label: str, valid_prompt_labels: list[str] | None) -> bool:
-    """Whether a label equals, or shares a token subset with, one of ``valid_prompt_labels``.
-
-    Only used while loading a sample, to find the ground-truth key for each prompt object.
-    Predicted boxes are never filtered by label; IoU matching is geometry-only (see ``_scoring``).
-    """
-    pred_norm = _normalise_label(pred_label)
-    pred_tokens = set(pred_norm.split())
-
-    for label in valid_prompt_labels or []:
-        label_norm = _normalise_label(label)
-        label_tokens = set(label_norm.split())
-        if pred_norm == label_norm:
-            return True
-        if (
-            pred_tokens
-            and label_tokens
-            and (pred_tokens <= label_tokens or label_tokens <= pred_tokens)
-        ):
-            return True
-    return False
-
-
 def _bbox_dict_to_xyxy(bbox: dict[str, Any]) -> list[int]:
     required = ("xmin", "ymin", "xmax", "ymax")
     if missing := [key for key in required if key not in bbox]:
@@ -81,25 +54,19 @@ def _bbox_dict_to_xyxy(bbox: dict[str, Any]) -> list[int]:
 def _normalize_ground_truth_boxes(
     ground_truth: dict[str, Any], target_objects: list[str]
 ) -> list[list[int]]:
+    """Return the boxes of every annotated instance, grouped by target object.
+
+    Repeated instances of a category are stored under suffixed keys (``skunk``, ``skunk_1``).
+    """
     if not isinstance(ground_truth, dict):
         raise TypeError(f"Expected ground truth to be a dict, got {type(ground_truth).__name__}.")
 
-    remaining = list(ground_truth.items())
-    normalized_boxes: list[list[int]] = []
-    for target_object in target_objects:
-        match_index = None
-        for index, (label, bbox) in enumerate(remaining):
-            gt_label = label.split("_")[0]
-            if _labels_match(gt_label, [target_object]):
-                match_index = index
-                break
-        if match_index is None:
-            raise KeyError(f"Could not find ground-truth box for target object {target_object!r}.")
-        _, bbox = remaining.pop(match_index)
+    boxes: dict[str, list[list[int]]] = {target: [] for target in target_objects}
+    for key, bbox in ground_truth.items():
         if not isinstance(bbox, dict):
             raise TypeError(f"Ground-truth bbox payload must be a dict, got {type(bbox).__name__}.")
-        normalized_boxes.append(_bbox_dict_to_xyxy(bbox))
-    return normalized_boxes
+        boxes[re.sub(r"_\d+$", "", str(key)).strip()].append(_bbox_dict_to_xyxy(bbox))
+    return [box for target in target_objects for box in boxes[target]]
 
 
 def _resolve_original_dims(base_data: dict[str, Any], fallback_size: tuple[int, int]) -> tuple[int, int]:

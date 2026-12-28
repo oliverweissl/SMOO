@@ -40,6 +40,38 @@ def load_case_metadata(survey_root: str) -> dict:
     return case_meta
 
 
+def rescore_with_all_boxes(case_meta: dict, survey_root: str, dataset_root: str) -> dict:
+    """Replace the stored targets by every annotated box and rescore the stored VLM output.
+
+    The study cases were generated when the loader kept only one box per category.
+    """
+    # Imported here because they need the runtime environment.
+    from defaults.mmm._data import load_sample
+    from defaults.mmm._scoring import prepare_bbox_pairs
+    from experiments.config.models import MODEL_SPECS
+
+    manifest = json.load(open(f"{survey_root}/samples/manifest.json"))
+    directory = {c["survey_case_id"]: c["directory"] for c in manifest["cases"]}
+    rescored = {}
+    for case_id, case in case_meta.items():
+        driving = case["category"] == "udacity"
+        selection = "selection_driving" if driving else "selection_imagenet"
+        sample = load_sample(
+            f"{dataset_root}/{selection}/{case['category']}/{case['folder_id']}", 64,
+            category=case["category"], folder_id=str(case["folder_id"]),
+            min_bbox_area_fraction=0.015 if driving else 0.0,
+        )
+        result = json.load(open(f"{survey_root}/samples/{directory[case_id]}/metadata.json"))["result"]
+        spec = MODEL_SPECS[case["model"]]
+        pred, gt = prepare_bbox_pairs(
+            sample.ground_truth_boxes, sample.original_size, result["vlm_output"].get("parsed_predictions") or [],
+            spec.get("coord_scale"), spec.get("bbox_order"),
+        )
+        rescored[case_id] = {**case, "ground_truth_boxes": sample.ground_truth_boxes,
+                             "model_iou": matched_box_iou(pred, gt)}
+    return rescored
+
+
 def load_case_lookup(survey_root: str) -> dict:
     """(variant, category, filename, label) -> case_id, from `data/variants/variant-{1,2,3}.json`.
 

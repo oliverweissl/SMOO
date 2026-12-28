@@ -69,9 +69,13 @@ def _localize(path_value: str) -> Path:
 
 
 def _run_key(path_value: str) -> str:
-    """Machine-independent id of one run: its result JSON path relative to RESULTS_ROOT."""
+    """Id of one run: its result JSON path relative to RESULTS_ROOT and the time the file was written.
+
+    The time keeps a redone run from getting the cached value of the run it replaced.
+    """
     s = str(path_value)
-    return s.split(_RESULTS_MARKER, 1)[1] if _RESULTS_MARKER in s else s
+    key = s.split(_RESULTS_MARKER, 1)[1] if _RESULTS_MARKER in s else s
+    return f"{key}|{int(_localize(s).stat().st_mtime)}"
 
 
 def cached_metric(

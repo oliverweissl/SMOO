@@ -2,7 +2,9 @@ import logging
 import os
 import random
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -14,7 +16,7 @@ from src.manipulator.pertubation_manipulator import (
     PerturbCandidateList,
 )
 from src.objectives import CriterionCollection
-from src.optimizer import Optimizer
+from src.optimizer import Optimizer, RandomSearchOptimizer
 from src.sut import VLMSUT
 
 from ._experiment_config import ExperimentConfig
@@ -69,6 +71,7 @@ class MMMTester(SMOO):
         )
         self._config = config
         self._text_embedder = Qwen3EmbeddingInstance(seed=config.seed)
+        self._prefetcher = ThreadPoolExecutor(max_workers=1)
 
     def test(self) -> None:
         """Start the multi-modal testing.
@@ -187,6 +190,7 @@ class MMMTester(SMOO):
             early_stop_generation: int | None = None
             total_evaluations = 0
             sample_start = time.time()
+            next_batch: Future | None = None
 
             for generation in range(self._config.generations):
                 generation_start = time.perf_counter()
@@ -194,21 +198,41 @@ class MMMTester(SMOO):
                 genomes = self._optimizer.get_x_current()
 
                 build_start = time.perf_counter()
-                candidates = build_population_candidates(
-                    genomes,
-                    sample,
-                    prompt=DETECTION_PROMPT,
-                    mode=self._config.mode,
-                    image_dim=image_dim,
-                    text_dim=text_dim,
-                )
+                if next_batch is None:
+                    candidates = build_population_candidates(
+                        genomes,
+                        sample,
+                        prompt=DETECTION_PROMPT,
+                        mode=self._config.mode,
+                        image_dim=image_dim,
+                        text_dim=text_dim,
+                    )
                 build_time = time.perf_counter() - build_start
+
+                manipulate_time = None
+                if isinstance(self._optimizer, RandomSearchOptimizer):
+                    # Random search batches do not depend on earlier results, so the next one is
+                    # created while the SUT answers. Only this thread draws random numbers then.
+                    if next_batch is None:
+                        manipulate_start = time.perf_counter()
+                        candidates = self._manipulator.manipulate(candidates)
+                        manipulate_time = time.perf_counter() - manipulate_start
+                    else:
+                        _, candidates = next_batch.result()
+                        manipulate_time = waited
+                    next_batch = None
+                    rng_state = (random.getstate(), np.random.get_state())
+                    if generation + 1 < self._config.generations:
+                        next_batch = self._prefetcher.submit(
+                            self._prepare_next_batch, sample, image_dim, text_dim
+                        )
 
                 candidates, eval_timings = self.evaluate_population(
                     candidates,
                     clean_tensor=clean_tensor,
                     original_embedding=original_embedding,
                     embedding_cache=embedding_cache,
+                    manipulate_time=manipulate_time,
                 )
                 total_evaluations += len(candidates)
 
@@ -226,7 +250,11 @@ class MMMTester(SMOO):
                 update_time = 0.0
                 if early_stop_generation is None and generation + 1 < self._config.generations:
                     update_start = time.perf_counter()
-                    self._optimizer.update()
+                    if next_batch is None:
+                        self._optimizer.update()
+                    else:
+                        self._optimizer.update(next_batch.result()[0])
+                        waited = time.perf_counter() - update_start
                     update_time = time.perf_counter() - update_start
 
                 total_time = time.perf_counter() - generation_start
@@ -248,6 +276,11 @@ class MMMTester(SMOO):
                 )
 
                 if early_stop_generation is not None:
+                    if next_batch is not None:
+                        # Drop the unused batch and undo its random draws.
+                        next_batch.result()
+                        random.setstate(rng_state[0])
+                        np.random.set_state(rng_state[1])
                     break
 
             best_candidate = min(
@@ -268,6 +301,27 @@ class MMMTester(SMOO):
             )
             self._cleanup()
 
+    def _prepare_next_batch(
+        self, sample: Any, image_dim: int, text_dim: int
+    ) -> tuple[np.ndarray, PerturbCandidateList]:
+        """Draw and manipulate the next random search batch.
+
+        :param sample: The current sample.
+        :param image_dim: Number of image perturbation parameters.
+        :param text_dim: Number of text perturbation parameters.
+        :returns: The genomes and the manipulated candidates.
+        """
+        genomes = self._optimizer.draw_ahead()
+        candidates = build_population_candidates(
+            genomes,
+            sample,
+            prompt=DETECTION_PROMPT,
+            mode=self._config.mode,
+            image_dim=image_dim,
+            text_dim=text_dim,
+        )
+        return genomes, self._manipulator.manipulate(candidates)
+
     def evaluate_population(
         self,
         candidates: PerturbCandidateList,
@@ -275,6 +329,7 @@ class MMMTester(SMOO):
         clean_tensor: torch.Tensor,
         original_embedding: np.ndarray,
         embedding_cache: dict[str, np.ndarray],
+        manipulate_time: float | None = None,
     ) -> tuple[PerturbCandidateList, dict[str, float]]:
         """Evaluate one optimizer population and attach objective values to candidates.
 
@@ -282,11 +337,15 @@ class MMMTester(SMOO):
         :param clean_tensor: Cached clean-image tensor for the current sample.
         :param original_embedding: Cached embedding of the original target-object string.
         :param embedding_cache: Per-sample cache for perturbed-text embeddings.
+        :param manipulate_time: Time already spent if the candidates are manipulated, else None.
         :returns: The manipulated candidates and timing breakdown.
         """
-        manipulate_start = time.perf_counter()
-        manipulated = self._manipulator.manipulate(candidates)
-        manipulate_time = time.perf_counter() - manipulate_start
+        if manipulate_time is None:
+            manipulate_start = time.perf_counter()
+            manipulated = self._manipulator.manipulate(candidates)
+            manipulate_time = time.perf_counter() - manipulate_start
+        else:
+            manipulated = candidates
 
         prompts = manipulated.prompts
         vlm_start = time.perf_counter()

@@ -399,3 +399,50 @@ def success_only(df: pd.DataFrame) -> pd.DataFrame:
     if "status" not in df.columns:
         return _empty_results_frame().iloc[0:0].copy()
     return df[df["status"] == "success"].copy()
+
+
+# Models of the study. Their NSGA-II runs with the settings reported in the paper are in
+# results/nsga2_rerun; the first runs in results/<model> stopped at IoU 0.5 and are not used.
+STUDY_MODELS = ("qwen", "kimi", "intern", "nemotron")
+NSGA2_ROOT = RESULTS_ROOT / "nsga2_rerun"
+
+
+def load_nsga2(include_baseline_fail: bool = True, legacy: bool = False) -> pd.DataFrame:
+    """Load the NSGA-II runs of the study models (``legacy``: the unused first runs)."""
+    return load_all_results(
+        models=list(STUDY_MODELS),
+        include_baseline_fail=include_baseline_fail,
+        results_root=RESULTS_ROOT if legacy else NSGA2_ROOT,
+    )
+
+
+RUNS_PER_MODEL = 3 * 356  # three regimes, 300 ImageNet and 56 Driving inputs each
+
+
+RUNS_PER_SCENE = {"multi": 300, "single/multi": 300, "single/solo": 300, "udacity": 3 * 56}
+SUPERSEDED_ROOT = RESULTS_ROOT / "superseded_one_box" / "nsga2_rerun"
+
+
+def pending_blocks(df: pd.DataFrame) -> list[tuple[str, str]]:
+    """Return the (model, scene) blocks whose rerun does not cover all inputs in all regimes yet."""
+    counts = df.groupby(["model", "obj_category"]).size()
+    return [(m, s) for m in STUDY_MODELS for s, n in RUNS_PER_SCENE.items() if counts.get((m, s), 0) < n]
+
+
+def load_nsga2_interim() -> tuple[pd.DataFrame, list[tuple[str, str]]]:
+    """Load the rerun of every finished (model, scene) block and superseded runs of all others.
+
+    Returns the runs and the blocks that are still pending. For marked interim numbers only.
+    A pending block uses the rerun with incomplete targets if there is one, else the first runs.
+    """
+    new = load_nsga2()
+    pending = pending_blocks(new)
+    frames = [new[[b not in pending for b in zip(new["model"], new["obj_category"])]]]
+    for model in dict.fromkeys(m for m, _ in pending):
+        if (SUPERSEDED_ROOT / model).exists():
+            old = pd.concat([load_all_results([model], results_root=SUPERSEDED_ROOT), new[new["model"] == model]])
+            old = old.drop_duplicates(["genome_mode", "obj_category", "folder_id"])
+        else:
+            old = load_all_results([model], results_root=RESULTS_ROOT)
+        frames.append(old[[(model, s) in pending for s in old["obj_category"]]])
+    return pd.concat(frames, ignore_index=True), pending

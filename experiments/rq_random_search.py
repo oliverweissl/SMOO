@@ -1,7 +1,7 @@
 """Compare NSGA-II (MoST) against the budget-matched random search baseline.
 
 Runs are paired by (model, regime, scene, sample). Metrics mirror RQ1/RQ2:
-ASR_B / ASR_E / ASR_M at IoU threshold 0.25 (exact McNemar), SWTD over pairs where both
+ASR (all three search targets met), ASR_B and ASR_M at IoU threshold 0.25 (exact McNemar), SWTD over pairs where both
 searches yield a parseable output (Wilcoxon signed-rank), and SUT evaluations over all paired
 runs (Wilcoxon signed-rank). p-values are Holm-corrected per metric across configurations.
 
@@ -9,8 +9,7 @@ LaTeX is only written once every NSGA-II run has a random search counterpart (a 
 failed baseline), so a partial sweep cannot end up in the paper; --allow-partial overrides this.
 
 Usage:
-    python -m experiments.rq_random_search --out-tex <paper>/tables/rq_random_search.tex \\
-        --out-numbers <paper>/tables/rq_random_search_numbers.tex
+    python -m experiments.rq_random_search --out-numbers <paper>/tables/rq_random_search_numbers.tex
 """
 
 from __future__ import annotations
@@ -27,9 +26,11 @@ from scipy.stats import binomtest, wilcoxon
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from experiments.analysis.loader import (  # noqa: E402
+    NSGA2_ROOT,
     RANDOM_SEARCH_ROOT,
-    RESULTS_ROOT,
     load_all_results,
+    load_nsga2,
+    pending_blocks,
     success_only,
 )
 from experiments.analysis.metrics import (  # noqa: E402
@@ -43,7 +44,7 @@ MODELS = {"qwen": "Qwen3-VL", "kimi": "Kimi-VL", "intern": "InternVL3.5", "nemot
 REGIMES = {"multi": r"\faImage+\faFont", "image": r"\faImage", "text": r"\faFont"}
 SCENES = {"multi": "MC", "single/multi": "SC-MI", "single/solo": "SC-SI", "udacity": "Driving"}
 KEY = ["model", "genome_mode", "obj_category", "folder_id"]
-ASR_COLS = ["asr_bbox", "asr_bbox_empty", "asr_bbox_empty_malformed"]
+ASR_COLS = ["asr", "asr_bbox", "asr_bbox_empty_malformed"]
 ALPHA = 0.05
 
 
@@ -51,7 +52,11 @@ ALPHA = 0.05
 DRIVING_GATE = 0.25
 
 
-def missing_runs(results_root: Path = RESULTS_ROOT, rs_root: Path = RANDOM_SEARCH_ROOT) -> list[Path]:
+def _targets(path: str) -> list:
+    return sorted(json.loads(Path(path).read_text())["ground_truth_bboxes"])
+
+
+def missing_runs(rs_root: Path = RANDOM_SEARCH_ROOT) -> list[Path]:
     """Return the NSGA-II runs that random search has not covered yet.
 
     A Driving baseline failure at or above the Driving gate was recorded with the stricter
@@ -59,8 +64,8 @@ def missing_runs(results_root: Path = RESULTS_ROOT, rs_root: Path = RANDOM_SEARC
     """
     missing = []
     for model in MODELS:
-        for path in (results_root / model).rglob("best_result.json"):
-            rel = path.parent.relative_to(results_root)
+        for path in (NSGA2_ROOT / model).rglob("best_result.json"):
+            rel = path.parent.relative_to(NSGA2_ROOT)
             if (rs_root / rel / "best_result.json").exists():
                 continue
             fail = rs_root / rel / "baseline_fail.json"
@@ -84,15 +89,43 @@ def _prepare(df: pd.DataFrame) -> pd.DataFrame:
     return df[
         KEY
         + ASR_COLS
-        + ["swtd", "total_evaluations", "runtime", "generations_completed", "baseline_iou"]
+        + ["swtd", "ms_ssim", "ned", "total_evaluations", "runtime", "generations_completed", "baseline_iou"]
+        + ["_result_json_path"]
     ]
 
 
-def paired_frame() -> pd.DataFrame:
-    """Load both result sets and inner-join them on the sample key."""
-    ga = _prepare(load_all_results(models=list(MODELS)))
-    rs = _prepare(load_all_results(models=list(MODELS), results_root=RANDOM_SEARCH_ROOT))
-    return ga.merge(rs, on=KEY, suffixes=("_ga", "_rs"))
+def _only(df: pd.DataFrame, blocks: list | None) -> pd.DataFrame:
+    return df if blocks is None else df[[b in blocks for b in zip(df["model"], df["obj_category"])]]
+
+
+def finished_blocks() -> list[tuple[str, str]]:
+    """Return the (model, scene) blocks in which both searches are complete and use the same targets."""
+    ga = load_nsga2()
+    open_blocks = set(pending_blocks(ga))
+    folders = {"udacity": "udacity", "single/multi": "single/multi", "single/solo": "single/solo"}
+    for rel in missing_runs():
+        path = rel.as_posix()
+        open_blocks.add((rel.parts[0], next((s for f, s in folders.items() if f"/{f}/" in path), "multi")))
+    done = success_only(ga)
+    for block, path in zip(zip(done["model"], done["obj_category"]), done["_result_json_path"]):
+        other = RANDOM_SEARCH_ROOT / Path(path).relative_to(NSGA2_ROOT)
+        if block not in open_blocks and other.exists() and _targets(path) != _targets(other):
+            open_blocks.add(block)
+    return [(m, s) for m in MODELS for s in SCENES if (m, s) not in open_blocks]
+
+
+def paired_frame(blocks: list | None = None) -> pd.DataFrame:
+    """Load both result sets (of ``blocks``) and inner-join them on the sample key."""
+    ga = _prepare(_only(load_nsga2(), blocks))
+    rs = _prepare(_only(load_all_results(models=list(MODELS), results_root=RANDOM_SEARCH_ROOT), blocks))
+    paired = ga.merge(rs, on=KEY, suffixes=("_ga", "_rs"))
+    same = [
+        _targets(a) == _targets(b)
+        for a, b in zip(paired["_result_json_path_ga"], paired["_result_json_path_rs"])
+    ]
+    if not all(same):
+        print(f"WARNING: dropping {len(same) - sum(same)} pairs whose target boxes differ")
+    return paired[same]
 
 
 def mcnemar_exact(a: pd.Series, b: pd.Series) -> float:
@@ -147,70 +180,6 @@ def summarize(paired: pd.DataFrame, by: list[str]) -> pd.DataFrame:
     return out
 
 
-def _cell(ga: float, rs: float, padj: float, higher_better: bool, fmt: str) -> tuple[str, str]:
-    """Format a GA/RS pair, bolding the better value and starring significant differences."""
-    if np.isnan(ga) or np.isnan(rs):
-        return "---", "---"
-    s_ga, s_rs = fmt.format(ga), fmt.format(rs)
-    if padj < ALPHA and not np.isclose(ga, rs):
-        ga_better = ga > rs if higher_better else ga < rs
-        if ga_better:
-            s_ga = rf"\textbf{{{s_ga}}}$^{{*}}$"
-        else:
-            s_rs = rf"\textbf{{{s_rs}}}$^{{*}}$"
-    return s_ga, s_rs
-
-
-def to_latex(summary: pd.DataFrame) -> str:
-    lines = [
-        r"\begin{table}[t]",
-        r"\centering",
-        r"\caption{\tool versus random search (RS) with the same evaluation budget, paired by",
-        r"input and pooled over scene types. SWTD covers pairs in which neither output is",
-        r"malformed. Bold with $^{*}$ marks the better value where the difference is",
-        r"significant (Holm-corrected, $\alpha=0.05$).}",
-        r"\label{tab:random_search}",
-        r"\setlength{\tabcolsep}{2.5pt}",
-        r"\renewcommand{\arraystretch}{1.08}",
-        r"\scriptsize",
-        r"\resizebox{\linewidth}{!}{%",
-        r"\begin{tabular}{llr cc cc cc cc}",
-        r"\toprule",
-        r"& & & \multicolumn{2}{c}{ASR$_B\uparrow$} & \multicolumn{2}{c}{ASR$_M\uparrow$}"
-        r" & \multicolumn{2}{c}{SWTD$\uparrow$} & \multicolumn{2}{c}{\#Eval$\downarrow$} \\",
-        r"\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}\cmidrule(lr){10-11}",
-        r"Model & Manip. & $n$ & \tool & RS & \tool & RS & \tool & RS & \tool & RS \\",
-        r"\midrule",
-    ]
-    for m_i, (model, label) in enumerate(MODELS.items()):
-        sub = summary[summary["model"] == model]
-        if sub.empty:
-            continue
-        if m_i:
-            lines.append(r"\midrule")
-        for r_i, (regime, icon) in enumerate(REGIMES.items()):
-            row = sub[sub["genome_mode"] == regime]
-            if row.empty:
-                continue
-            row = row.iloc[0]
-            cells = [
-                *_cell(row["asr_bbox_ga"], row["asr_bbox_rs"], row["asr_bbox_padj"], True, "{:.3f}"),
-                *_cell(
-                    row["asr_bbox_empty_malformed_ga"],
-                    row["asr_bbox_empty_malformed_rs"],
-                    row["asr_bbox_empty_malformed_padj"],
-                    True,
-                    "{:.3f}",
-                ),
-                *_cell(row["swtd_ga"], row["swtd_rs"], row["swtd_padj"], True, "{:.3f}"),
-                *_cell(row["evals_ga"], row["evals_rs"], row["evals_padj"], False, "{:.0f}"),
-            ]
-            name = rf"\multirow{{3}}{{*}}{{{label}}}" if r_i == 0 else ""
-            lines.append(f"{name} & {icon} & {int(row['n'])} & " + " & ".join(cells) + r" \\")
-    lines += [r"\bottomrule", r"\end{tabular}}", r"\end{table}", ""]
-    return "\n".join(lines)
-
-
 def _significant(summary: pd.DataFrame, metric: str, higher_better: bool) -> tuple[int, int]:
     """Count configurations in which NSGA-II / random search is significantly better."""
     sig = summary[f"{metric}_padj"] < ALPHA
@@ -219,31 +188,31 @@ def _significant(summary: pd.DataFrame, metric: str, higher_better: bool) -> tup
     return int((sig & (diff > 0)).sum()), int((sig & (diff < 0)).sum())
 
 
-def to_macros(overall: pd.Series, pooled: pd.DataFrame, n_eligible: int) -> str:
+def to_macros(overall: pd.Series, configs: pd.DataFrame, n_eligible: int) -> str:
     r"""Return the \newcommand definitions for the numbers quoted in the paper's text."""
     values = {
         "rsPairs": f"{int(overall['n']):,}".replace(",", "{,}"),
         "rsDropped": str(n_eligible - int(overall["n"])),
-        "rsConfigs": str(len(pooled)),
+        "rsConfigs": str(len(configs)),
     }
     for name, metric, higher, fmt in [
-        ("Asr", "asr_bbox", True, "{:.3f}"),
-        ("AsrM", "asr_bbox_empty_malformed", True, "{:.3f}"),
+        ("Asr", "asr", True, "{:.0%}"),
+        ("AsrB", "asr_bbox", True, "{:.0%}"),
+        ("AsrM", "asr_bbox_empty_malformed", True, "{:.0%}"),
         ("Swtd", "swtd", True, "{:.3f}"),
         ("Evals", "evals", False, "{:.0f}"),
     ]:
         values[f"rs{name}Most"] = fmt.format(overall[f"{metric}_ga"])
         values[f"rs{name}Random"] = fmt.format(overall[f"{metric}_rs"])
-        ga_better, rs_better = _significant(pooled, metric, higher)
+        ga_better, rs_better = _significant(configs, metric, higher)
         values[f"rs{name}SigMost"], values[f"rs{name}SigRandom"] = str(ga_better), str(rs_better)
     lines = ["% Generated by experiments/rq_random_search.py; do not edit."]
-    lines += [rf"\newcommand{{\{k}}}{{{v}}}" for k, v in values.items()]
+    lines += [rf"\newcommand{{\{k}}}{{{v}}}".replace("%", r"\%") for k, v in values.items()]
     return "\n".join(lines) + "\n"
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out-tex", type=Path, default=None)
     parser.add_argument("--out-csv", type=Path, default=Path("experiments/stats/rq_random_search.csv"))
     parser.add_argument("--out-numbers", type=Path, default=None)
     parser.add_argument("--allow-partial", action="store_true")
@@ -252,7 +221,7 @@ def main() -> None:
     missing = missing_runs()
     if missing:
         print(f"WARNING: {len(missing)} NSGA-II runs have no random search counterpart yet")
-        if (args.out_tex or args.out_numbers) and not args.allow_partial:
+        if args.out_numbers and not args.allow_partial:
             raise SystemExit("Refusing to write LaTeX from a partial sweep (see --allow-partial).")
 
     paired = paired_frame()
@@ -272,7 +241,7 @@ def main() -> None:
 
     pd.set_option("display.width", 250)
     pd.set_option("display.max_columns", 50)
-    cols = ["n", "asr_bbox_ga", "asr_bbox_rs", "asr_bbox_padj", "asr_bbox_empty_malformed_ga",
+    cols = ["n", "asr_ga", "asr_rs", "asr_padj", "asr_bbox_ga", "asr_bbox_rs", "asr_bbox_padj", "asr_bbox_empty_malformed_ga",
             "asr_bbox_empty_malformed_rs", "asr_bbox_empty_malformed_padj", "swtd_ga", "swtd_rs",
             "swtd_padj", "evals_ga", "evals_rs", "evals_padj", "runtime_ga", "runtime_rs"]
     print("== overall ==\n", overall[cols].round(4).to_string(index=False))
@@ -282,12 +251,8 @@ def main() -> None:
           per_scene[["model", "genome_mode", "scene", *cols]].round(4).to_string(index=False))
 
     per_scene.to_csv(args.out_csv, index=False)
-    if args.out_tex:
-        args.out_tex.write_text(to_latex(pooled))
-        print(f"Wrote {args.out_tex}")
     if args.out_numbers:
-        n_eligible = len(success_only(load_all_results(models=list(MODELS))))
-        args.out_numbers.write_text(to_macros(overall.iloc[0], pooled, n_eligible))
+        args.out_numbers.write_text(to_macros(overall.iloc[0], per_scene, len(success_only(load_nsga2()))))
         print(f"Wrote {args.out_numbers}")
 
 
