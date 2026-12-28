@@ -30,6 +30,7 @@ class LDMHyNeAManipulator(DiffusionManipulator):
         batch_size: int = 0,
         diffusion_steps: int = 50,
         device: Optional[torch.device] = None,
+        control_mode: str = "full",
     ) -> None:
         """
         Initialize the LDM ControlNet Manipulator.
@@ -38,8 +39,10 @@ class LDMHyNeAManipulator(DiffusionManipulator):
         :param batch_size: Batch size (0 means all - Default).
         :param diffusion_steps: Diffusion steps to take in denoising.
         :param device: Device to use for compute.
+        :param control_mode: Which parts of the HyperNet are used, see UNet2DHyperNet.
         """
         self.control_shape = control_shape
+        self._control_mode = control_mode
 
         self._device = prepare_cuda(device, True)
         self._model, self._vae, self._scheduler = load_ldm_celebhq(device=self._device)
@@ -57,7 +60,10 @@ class LDMHyNeAManipulator(DiffusionManipulator):
             gc.collect()
             torch.cuda.empty_cache()
         self._hyper_net = UNet2DHyperNet(
-            model=self._model, scheduler=self._scheduler, control_shape=self.control_shape
+            model=self._model,
+            scheduler=self._scheduler,
+            control_shape=self.control_shape,
+            control_mode=self._control_mode,
         )
         self._hyper_net.to(self._device)
 

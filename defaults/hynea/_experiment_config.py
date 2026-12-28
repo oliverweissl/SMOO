@@ -14,3 +14,4 @@ class ExperimentConfig:
     max_steps: Optional[int] = None  # Stop earlier than generations * pop_size, keeps the LR schedule.
     case_seed: Optional[int] = None  # Seed every test case on its own, so that runs share their seeds.
     optimize_noise: bool = False  # Ablation: optimize the starting noise instead of the HyperNet.
+    sample_ids: Optional[list[int]] = None  # Run only these samples, overrides samples_per_class.

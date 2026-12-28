@@ -80,7 +80,12 @@ def get_components(task: str, sut_name: str, device: torch.device, ablation: str
         sut = BinaryClassifierSUT(
             model=model, device=device, require_grad=True, apply_sigmoid=False
         )
-        manipulator = LDMHyNeAManipulator(control_shape=(40,), device=device, diffusion_steps=100)
+        manipulator = LDMHyNeAManipulator(
+            control_shape=(40,),
+            device=device,
+            diffusion_steps=100,
+            control_mode=CONTROL_MODES.get(ablation, "full"),
+        )
     else:
         sut = YoloSUT(
             "yolov8n.pt",
@@ -137,6 +142,7 @@ def main(cargs: Namespace) -> None:
         max_steps=cargs.max_steps,
         case_seed=cargs.case_seed,
         optimize_noise=optimize_noise,
+        sample_ids=cargs.sample_ids,
     )
 
     HyNeATester(
@@ -166,11 +172,12 @@ if __name__ == "__main__":
         "--ablation",
         choices=["none", "noise", "no_fidelity", "no_control"],
         default="none",
-        help="ImageNet only: optimize the starting noise instead of the HyperNet, drop the fidelity loss, or drop the control input.",
+        help="ImageNet and CelebA: optimize the starting noise instead of the HyperNet, drop the fidelity loss, or drop the control input.",
     )
     parser.add_argument("--case_seed", type=int, help="Seed every test case, needed to compare ablations.")
+    parser.add_argument("--sample_ids", type=int, nargs="+", help="Run only these samples of every class, overrides -n.")
     parser.add_argument("--max_steps", type=int, help="Stop after this many steps, keeps the schedule.")
     args = parser.parse_args()
-    if args.ablation != "none" and (args.objectives != "custom" or args.case_seed is None):
-        parser.error("--ablation needs -o custom and --case_seed.")
+    if args.ablation != "none" and (args.objectives == "custom_yolo" or args.case_seed is None):
+        parser.error("--ablation needs -o custom or custom_binary, and --case_seed.")
     main(args)

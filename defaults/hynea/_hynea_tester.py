@@ -78,7 +78,7 @@ class HyNeATester(SMOO):
         """
         script_dir = os.path.dirname(os.path.abspath(__file__))
         for class_id, sample_idx in product(
-            self._config.classes, range(self._config.samples_per_class)
+            self._config.classes, self._config.sample_ids or range(self._config.samples_per_class)
         ):
             logging.info(f"Test class {class_id}, sample idx {sample_idx}.")
             if self._config.case_seed is not None:

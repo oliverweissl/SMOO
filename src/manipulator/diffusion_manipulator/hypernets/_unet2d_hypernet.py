@@ -19,6 +19,7 @@ class UNet2DHyperNet(nn.Module, HyperNet):
         model: UNet2DModel,
         scheduler: DDIMScheduler,
         control_shape: tuple[int, ...],
+        control_mode: str = "full",
     ) -> None:
         """
         Initialize a Hypernet class for UNet2D models.
@@ -26,8 +27,11 @@ class UNet2DHyperNet(nn.Module, HyperNet):
         :param model: UNet2D model.
         :param scheduler: The scheduler used for this model.
         :param control_shape: Shape of the control input (excluding batch_dim).
+        :param control_mode: "full" for HyNeA, "no_control" to drop the control input, "off" for the pretrained model only.
         """
         super().__init__()
+        assert control_mode in ("full", "no_control", "off"), f"Unknown mode {control_mode}."
+        self.control_mode = control_mode
         """Store models and scheduler + Freeze weights."""
         self._model = model
         self._scheduler = scheduler
@@ -143,9 +147,13 @@ class UNet2DHyperNet(nn.Module, HyperNet):
         emb = self._model.time_embedding(t_emb)
 
         # Get control residuals and control x from down sampling control network.
-        control_down_residuals, control_x = self._control_down(x, control, emb)
+        control_down_residuals, control_x = None, 0.0
+        if self.control_mode != "off":
+            control_down_residuals, control_x = self._control_down(x, control, emb)
         # Get residuals and current x from down sampling network.
         down_residuals, x = self._down(x, emb)
+        if control_down_residuals is None:
+            control_down_residuals = (0.0,) * len(down_residuals)
 
         # 4. mid
         if self._model.mid_block is not None:
@@ -191,8 +199,10 @@ class UNet2DHyperNet(nn.Module, HyperNet):
         :param emb: The embedding.
         :returns: The results of the forward pass.
         """
-        projected_control = self._eval_module(self.control_projector, control)
-        x_conditioned = self._eval_module(self.control_in, x + projected_control)
+        x_control = x
+        if self.control_mode == "full":
+            x_control = x + self._eval_module(self.control_projector, control)
+        x_conditioned = self._eval_module(self.control_in, x_control)
 
         skip_sample = x
         x0 = self._eval_module(self.zero_in, x_conditioned)

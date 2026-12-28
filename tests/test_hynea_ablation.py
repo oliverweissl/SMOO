@@ -6,12 +6,13 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from diffusers import DDIMScheduler, UNet2DModel
 from torch import nn
 from torch.optim import AdamW
 from torch.optim.lr_scheduler import OneCycleLR
 
 from defaults.hynea import ExperimentConfig, HyNeATester
-from src.manipulator.diffusion_manipulator import SitHyNeAManipulator
+from src.manipulator.diffusion_manipulator import LDMHyNeAManipulator, SitHyNeAManipulator
 from src.manipulator.diffusion_manipulator._internal.models.sit import SiT
 from src.objectives import CriterionCollection
 from src.objectives.classifier_criteria import TorchLossCriterion
@@ -109,3 +110,40 @@ def test_control_input_only_matters_in_full_mode():
             for c in (torch.zeros(1, 1000), torch.eye(1000)[:1])
         ]
         assert torch.allclose(*out) != matters
+
+
+def make_ldm_manipulator(control_mode):
+    torch.manual_seed(0)
+    model = UNet2DModel(
+        sample_size=8, in_channels=3, out_channels=3, block_out_channels=(8, 16), layers_per_block=1,
+        down_block_types=("DownBlock2D", "AttnDownBlock2D"), up_block_types=("AttnUpBlock2D", "UpBlock2D"),
+        norm_num_groups=4, attention_head_dim=4,
+    ).eval()
+    m = LDMHyNeAManipulator.__new__(LDMHyNeAManipulator)
+    m._device, m._batch_size, m._diffusion_steps = torch.device("cpu"), 0, 4
+    m._model, m._scheduler = model, DDIMScheduler()
+    m.control_shape, m._control_mode = (40,), control_mode
+    m.make_fresh_hyper_net()
+    return m
+
+
+def test_celeba_arms_start_equal_and_only_full_uses_control():
+    x, controls = torch.randn(1, 3, 8, 8), (torch.zeros(1, 40), torch.ones(1, 40))
+    start = {}
+    for mode, matters in (("full", True), ("no_control", False), ("off", False)):
+        m = make_ldm_manipulator(mode)
+        net = m.hyper_net
+        base = m.get_diff_steps([1], x_0=x)[0][-1]
+        start[mode] = net(controls[0], x, timesteps=4)
+        assert torch.allclose(start[mode], base, atol=1e-5)  # The pretrained output, as in every arm.
+        for zero in (net.zero_in, net.zero_mid, *(z for zs in net.zero_downs for z in zs)):
+            for p in zero.parameters():
+                nn.init.normal_(p, std=0.5)
+        out = [net(c, x, timesteps=4) for c in controls]
+        assert torch.allclose(*out, atol=1e-5) != matters
+        noise = nn.Parameter(x.clone())
+        net(controls[0], noise, timesteps=4).square().sum().backward()
+        assert noise.grad.abs().sum() > 0  # Needed for the noise arm.
+        if mode != "off":
+            assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in net.control_mid.parameters())
+    assert torch.equal(start["full"], start["off"]) or torch.allclose(start["full"], start["off"], atol=1e-5)
