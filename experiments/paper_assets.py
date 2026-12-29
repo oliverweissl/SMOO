@@ -347,7 +347,7 @@ def integer(v: pd.Series) -> str:
 # Shared with the layout checks, so that every table uses the same columns.
 EVERY = tuple(REGIMES)
 RQ1_COLUMNS = {
-    "asr": ("ASR", True, EVERY, percent), "asr_bbox": ("ASR$_B$", True, EVERY, percent),
+    "asr": ("ASR", True, EVERY, percent),
     "swtd": ("SWTD", True, EVERY, decimal), "ms_ssim": ("SSIM", True, ("multi", "image"), decimal),
     "ned": ("NED", False, ("multi", "text"), decimal),
 }
@@ -361,7 +361,7 @@ RQ2_COLUMNS = {
 def rq1_table(df: pd.DataFrame, n_of, rs: pd.DataFrame) -> str:
     return block_table(
         df, RQ1_COLUMNS,
-        r"Attack effectiveness (ASR$\uparrow$ and ASR$_B\uparrow$ in \%, SWTD$\uparrow$) and modification size "
+        r"Attack effectiveness (ASR$\uparrow$ in \%, SWTD$\uparrow$) and modification size "
         r"(SSIM$\uparrow$, NED$\downarrow$) by scene and regime. Bold marks the best \tool regime. Grey rows are "
         r"random search (RS) on the same inputs, underlined where it is better than \tool.",
         "tab:rq1new", rs=rs, n_of=n_of, colsep="2.5pt",
