@@ -76,7 +76,7 @@ def plot_budget():
         ax.set_xticks([20, 40, 60, 80, 100])
     if len(done) > 1:
         fig.legend(*axes[0].get_legend_handles_labels(), ncol=3, loc="upper center", frameon=False, fontsize=6.5)
-        fig.subplots_adjust(top=0.72)
+        axes[0].get_gridspec().update(top=0.7)  # The grid has its own margins, subplots_adjust does not change them.
     fig.savefig(OUT / "budget.pdf")
 
 
