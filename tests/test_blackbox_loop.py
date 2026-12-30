@@ -103,3 +103,14 @@ def test_boundary_scan_finds_the_flip_and_spends_the_budget_there(target):
         c = s.copy()
         c.combine(20, method)
         assert len(c.z) == 141 and len(s.z) == 121 and c.best["lpips"] <= s.best["lpips"]
+
+
+def test_noise_mix_keeps_the_length_of_the_noise():
+    from steering import NoiseMix
+
+    torch.manual_seed(0)
+    seed, others = torch.randn(1, 4, 16, 16), torch.randn(6, 4, 16, 16)
+    space = NoiseMix(lambda x, y: x, torch.zeros(1, 3), others)
+    x = space(space.project(torch.rand(10, 6)), [seed])
+    assert torch.allclose(x.flatten(1).norm(dim=1), seed.norm().expand(10), rtol=0.1)
+    assert torch.allclose(space(torch.zeros(1, 6), [seed]), seed)

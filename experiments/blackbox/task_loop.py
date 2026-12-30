@@ -1,0 +1,307 @@
+"""Version 5 for CelebA and Driving. Search, budget, phases and ablations are those of boundary_loop.py, only the mixed concept differs.
+
+ImageNet mixes class embeddings. The other two generators have no class input, so the mix uses what steers them:
+  driving  Text prompt (Stable Diffusion 1.5 with a segmentation ControlNet). Mixed with prompts of four other objects and four conditions.
+           The segmentation map is never changed. Failure: none of the five most confident candidates of YOLOv8 shows the tested object.
+  celeba   Bottleneck features of the unconditional U-Net, mixed with those of eight other generated faces for which the SUT predicts the opposite value
+           of the tested attribute. The faces come from one bank that is generated once. Failure: the predicted attribute value changes.
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from time import time
+
+import torch
+
+sys.path += [str(Path(__file__).resolve().parents[2]), str(Path(__file__).parent), str(Path(__file__).resolve().parents[1])]
+from boundary_loop import Search  # noqa: E402
+from steering import ConvexMix  # noqa: E402
+
+STEPS = 50
+
+
+class Mix(ConvexMix):
+    """The allowed weights of ConvexMix with a render function of the task: render(share per phase and concept, first step)."""
+
+    def __init__(self, render, concepts: int, device, phases=(0, 4, 8, 14)) -> None:
+        self.render, self.basis, self.phases, self.k = render, torch.zeros(concepts, 1, device=device), phases, concepts * len(phases)
+
+    def __call__(self, z, batch):
+        w = z.view(len(z), len(self.phases), -1)
+        assert w.min() >= 0 and w.sum(-1).max() <= 1.001, "Not a mix, call project first."
+        used = (w.sum(-1) > 0).float()
+        first, out = torch.where(used.any(1), used.argmax(1), len(self.phases) - 1), [None] * len(z)
+        for f in first.unique().tolist():
+            for idx in (first == f).nonzero()[:, 0].split(batch):
+                images = self.render(lambda i: w[idx][:, sum(i >= p for p in self.phases) - 1], len(idx), self.phases[f])
+                for j, x in zip(idx.tolist(), images):
+                    out[j] = x
+        return torch.stack(out)
+
+
+class TaskSearch(Search):
+    """Search with the failure condition of the task."""
+
+    def __init__(self, *args, gain, **kwargs):
+        self.gain = gain
+        super().__init__(*args, **kwargs)
+
+    def copy(self):
+        other = super().copy()
+        other.__class__ = TaskSearch
+        return other
+
+
+class Driving:
+    CLASSES = {2: "car", 5: "bus", 7: "truck", 9: "traffic light", 11: "stop sign"}
+    PROMPT = "A photorealistic urban traffic scene with {}, {}, featuring a {}"
+    OBJECTS, CLEAR = "cars, traffic lights, and stop signs", "clear skies, daytime"
+    CONDITIONS = ["night, street lights", "dense fog", "heavy rain, wet road", "heavy snowfall"]
+    # Other objects that can stand at the same place of the segmentation map.
+    OTHERS = {2: ["truck", "bus", "motorcycle", "train"], 5: ["truck", "train", "car", "van"], 7: ["bus", "car", "train", "van"],
+              9: ["street lamp", "stop sign", "parking meter", "advertising column"], 11: ["traffic light", "street lamp", "parking meter", "round traffic sign"]}
+    NEGATIVE = "blurry, distorted, ugly, low quality, cartoon, sketch"
+
+    def __init__(self, device, batch, args):
+        from diffusers import ControlNetModel, DDIMScheduler, StableDiffusionControlNetPipeline
+        from ultralytics import YOLO
+
+        self.device, self.batch, self.guidance = device, batch, 5.0  # 9 gives oversaturated scenes.
+        net = ControlNetModel.from_pretrained("models/generators/fortuna/controlnet_segmentation", torch_dtype=torch.float16)
+        self.pipe = StableDiffusionControlNetPipeline.from_pretrained("stable-diffusion-v1-5/stable-diffusion-v1-5", controlnet=net, torch_dtype=torch.float16,
+                                                                      safety_checker=None).to(device)
+        # DDIM has no memory of earlier steps, so generation can start again from any step of the seed.
+        self.scheduler = DDIMScheduler.from_config(self.pipe.scheduler.config)
+        self.scheduler.set_timesteps(STEPS, device=device)
+        self.model = YOLO("yolov8n.pt").model.to(device).eval()
+        self.maps = sorted(Path("_data_semantics/training/semantic_rgb").glob("*.png"))
+
+    def encode(self, prompts):
+        return self.pipe.encode_prompt(prompts, self.device, 1, True, [self.NEGATIVE] * len(prompts))
+
+    def control(self, file):
+        import numpy as np
+        from PIL import Image
+
+        image = Image.open(file).convert("RGB")
+        width = int(image.width * 512 / image.height)
+        left = (width - 512) // 2
+        image = image.resize((width, 512), Image.LANCZOS).crop((left, 0, left + 512, 512))
+        return torch.from_numpy(np.array(image)).permute(2, 0, 1)[None].half().to(self.device) / 255
+
+    @torch.no_grad()
+    def sample(self, x, text, start=0, states=None):
+        """text(i) returns the prompt embeddings of step i."""
+        n = len(x)
+        control, negative = self.map.expand(2 * n, -1, -1, -1), self.negative.expand(n, -1, -1)
+        for i, t in enumerate(self.scheduler.timesteps):
+            if i < start:
+                continue
+            if states is not None:
+                states.append(x)
+            both, e = torch.cat([x, x]), torch.cat([negative, text(i)])
+            down, mid = self.pipe.controlnet(both, t, encoder_hidden_states=e, controlnet_cond=control, return_dict=False)
+            v = self.pipe.unet(both, t, encoder_hidden_states=e, down_block_additional_residuals=down, mid_block_additional_residual=mid, return_dict=False)[0]
+            null, cond = v.chunk(2)
+            x = self.scheduler.step(null + self.guidance * (cond - null), t, x, return_dict=False)[0]
+        return torch.cat([(self.pipe.vae.decode(c / self.pipe.vae.config.scaling_factor, return_dict=False)[0].float() * 0.5 + 0.5).clamp(0, 1) for c in x.split(4)])
+
+    @torch.no_grad()
+    def sut(self, x):
+        """Class confidences of the five most confident candidates [N, 5 * 80]."""
+        out = torch.cat([self.model(c)[0][:, 4:84] for c in x.split(self.batch)])
+        top = out.max(1).values.topk(5).indices
+        return out.gather(2, top[:, None].expand(-1, 80, -1)).transpose(1, 2).flatten(1)
+
+    def gain(self, label):
+        def f(l):  # Positive if every one of the five candidates shows another class.
+            conf = l.view(len(l), 5, 80)
+            others = conf.clone()
+            others[..., label] = -1
+            return (others.max(-1).values - conf[..., label]).min(1).values
+
+        return f
+
+    def seed(self, label, gen):
+        name = self.CLASSES[label]
+        self.concepts = [*self.OTHERS[label], *self.CONDITIONS]
+        prompts = [self.PROMPT.format(self.OBJECTS, c, name) for c in [self.CLEAR]] + [
+            self.PROMPT.format(self.OBJECTS.replace(name, o), self.CLEAR, o) for o in self.OTHERS[label]] + [
+            self.PROMPT.format(self.OBJECTS, c, name) for c in self.CONDITIONS]
+        with torch.no_grad():
+            text, negative = self.encode(prompts)
+        self.text, self.negative = text, negative[:1]
+        for trials in range(1, 101):
+            self.map = self.control(self.maps[torch.randint(len(self.maps), (1,), generator=gen, device=self.device).item()])
+            noise, self.states = torch.randn(1, 4, 64, 64, generator=gen, device=self.device).half(), []
+            image = self.sample(noise, lambda i: text[:1], states=self.states)
+            y = self.sut(image)
+            if (y.view(5, 80).argmax(1) == label).any():
+                return image, y[0], trials
+        return None
+
+    def render(self, weights, n, start):
+        def text(i):
+            w = weights(i).half()
+            return self.text[:1] * (1 - w.sum(1))[:, None, None] + torch.einsum("nc,ctd->ntd", w, self.text[1:])
+
+        return self.sample(self.states[start].expand(n, -1, -1, -1), text, start)
+
+
+class CelebA:
+    CLASSES = {1: "Arched_Eyebrows", 6: "Big_Lips", 7: "Big_Nose", 13: "Chubby", 15: "Eyeglasses", 16: "Goatee", 18: "Heavy_Makeup", 20: "Male", 31: "Smiling",
+               35: "Wearing_Hat"}
+    BANK = 128
+
+    def __init__(self, device, batch, args):
+        from diffusers import DDIMScheduler
+
+        from models.predictors.load import load_celeba_classifier
+        from src.manipulator.diffusion_manipulator._load_models import load_ldm_celebhq
+
+        self.device, self.batch = device, batch
+        self.unet, self.vae, scheduler = load_ldm_celebhq(device)
+        self.scheduler = DDIMScheduler.from_config(scheduler.config)
+        self.scheduler.set_timesteps(STEPS, device=device)
+        self.model, self.change = load_celeba_classifier().eval().to(device), None
+        blocks = [*self.unet.down_blocks[-args.level :], self.unet.mid_block] if args.level else [self.unet.mid_block]
+        for j, block in enumerate(blocks):
+            block.register_forward_hook(lambda m, i, o, j=j: self.hook(j, o))
+        gen = torch.Generator(device).manual_seed(777)  # The bank uses its own seeds, no test case shares them.
+        self.noise = torch.randn(self.BANK, 3, 64, 64, generator=gen, device=device)
+        self.bank_logits = torch.cat([self.sut(self.sample(x)) for x in self.noise.split(16)])
+
+    def hook(self, j, out):
+        """Applies change to every feature map a block passes on (down blocks also return their skip connections)."""
+        if self.change is None:
+            return out
+        if torch.is_tensor(out):
+            return self.change((j, 0), out)
+        hidden, skips = out
+        skips = tuple(self.change((j, 1 + i), h) for i, h in enumerate(skips))
+        return skips[-1], skips  # The last skip connection is the output of the block.
+
+    @torch.no_grad()
+    def sample(self, x, change=None, start=0, states=None):
+        for i, t in enumerate(self.scheduler.timesteps):
+            if i < start:
+                continue
+            if states is not None:
+                states.append(x)
+            self.step, self.change = i, change
+            with torch.autocast("cuda", torch.bfloat16):
+                v = self.unet(x, t, return_dict=False)[0]
+            x = self.scheduler.step(v.float(), t, x, eta=0.0, return_dict=False)[0]
+        self.change = None
+        return torch.cat([(self.vae.decode(c, return_dict=False)[0] * 0.5 + 0.5).clamp(0, 1) for c in x.split(8)])
+
+    @torch.no_grad()
+    def sut(self, x):
+        return torch.cat([self.model(c) for c in x.split(self.batch)])
+
+    def gain(self, label):
+        sign = self.sign
+        return lambda l: -sign * l[:, label]
+
+    def seed(self, label, gen):
+        self.states = []
+        image = self.sample(torch.randn(1, 3, 64, 64, generator=gen, device=self.device), states=self.states)
+        y = self.sut(image)[0]
+        self.sign = 1 if y[label] > 0 else -1
+        # Of the faces with the opposite prediction, the eight most similar in all other attributes. If there are fewer than eight, those closest to it.
+        other = torch.arange(40, device=self.device) != label
+        distance = (self.bank_logits[:, other] - y[other]).norm(dim=1)
+        opposite = self.sign * self.bank_logits[:, label]
+        order = torch.where(opposite < 0, distance, 1e3 + opposite).argsort()[:8]
+        self.concepts, self.donors = order.tolist(), {}
+
+        def keep(key, h):
+            self.donors[self.step, key] = h.half()
+            return h
+
+        self.sample(self.noise[order], keep)
+        return image, y, 1
+
+    def render(self, weights, n, start):
+        def change(key, h):
+            w = weights(self.step).to(h)
+            donors = self.donors[self.step, key].to(h)
+            mixed = h * (1 - w.sum(1))[:, None, None, None] + torch.einsum("nc,cdhw->ndhw", w, donors)
+            # The mean of two feature maps is shorter than either. Without the length of the mix the image loses contrast.
+            size = h.flatten(1).norm(dim=1) * (1 - w.sum(1)) + w @ donors.flatten(1).norm(dim=1)
+            return mixed * (size / mixed.flatten(1).norm(dim=1))[:, None, None, None]
+
+        return self.sample(self.states[start].expand(n, -1, -1, -1), change, start)
+
+
+TASKS = {"driving": (Driving, "hynea_custom_yolo", 10), "celeba": (CelebA, "hynea_custom_binary", 20)}
+
+
+def main(args):
+    import lpips
+    from torchvision.transforms.v2.functional import resize
+    from torchvision.utils import save_image
+
+    device, (Task, folder_name, batch) = torch.device("cuda:0"), TASKS[args.task]
+    task, out, metric = Task(device, batch, args), Path(args.out), lpips.LPIPS(net="vgg", verbose=False).eval().to(device)
+    labels = list(task.CLASSES)
+    small = lambda x: resize(x, [256, 256], antialias=True).clamp(0, 1) * 2 - 1
+
+    for case in args.cases:
+        label = labels[case % len(labels)]
+        found = task.seed(label, torch.Generator(device).manual_seed(args.seed_base + case))
+        if found is None:
+            print(f"No valid seed for {label}.", flush=True)
+            continue
+        image, y, trials = found
+        space = Mix(task.render, 8, device)
+
+        @torch.no_grad()
+        def probe(z):
+            x = space(z, batch)
+            return x, task.sut(x), torch.cat([metric(small(c), small(image).expand(len(c), -1, -1, -1)).flatten() for c in x.split(20)])
+
+        if args.grid:  # Every concept from two start steps at three shares, to look at.
+            z = torch.zeros(24, 4, 8, device=device)
+            for i in range(24):
+                z[i, 1 if args.grid == 1 else 0 :, i // 3] = (0.35, 0.7, 1.0)[i % 3]
+            x, l, d = probe(z.flatten(1))
+            flips = (task.gain(label)(l) > 0).tolist()
+            out.mkdir(parents=True, exist_ok=True)
+            save_image(torch.cat([small(image), small(x)]) * 0.5 + 0.5, out / f"grid_{args.task}_{case}.jpg", nrow=5, padding=4, pad_value=1)
+            print(case, task.CLASSES[label], "flips", [int(f) for f in flips], "lpips", [round(v, 2) for v in d.tolist()], flush=True)
+            continue
+        for method in args.methods:
+            folder = out / method / "runs" / folder_name / f"custom_class_{label}_{case}"
+            if (folder / "stats.json").exists():
+                continue
+            start = time()
+            s = TaskSearch(probe, space, y, None, torch.Generator(device).manual_seed(case), 20, gain=task.gain(label))
+            while len(s.z) <= args.budget:
+                n = min(20, args.budget + 1 - len(s.z))
+                s.run(space.sample(n, s.gen)) if method == "search" else s.scan(n, blind=method == "blindscan")
+            runtime, history = time() - start, [{k: v for k, v in h.items() if k not in ("x", "wrong_classes")} for h in s.history]
+            best = s.best or {"z": s.z[0], "x": image[0], "logits": y, "lpips": torch.zeros(())}
+            folder.mkdir(parents=True, exist_ok=True)
+            save_image(image, folder / f"origin_{label}.png")
+            save_image(best["x"], folder / f"taget_{label}.png")
+            (folder / "stats.json").write_text(json.dumps({
+                "origin": label, "success": s.best is not None, "budget_used": len(s.z) - 1 + trials, "seed_trials": trials, "runtime": runtime,
+                "lpips": best["lpips"].item(), "z": best["z"].tolist(), "concepts": task.concepts, "curve": history}))
+            print(f"case {case} {task.CLASSES[label]} {method}: " + " ".join(f"{h['best_lpips'] or 9:.3f}" for h in history)
+                  + f" seeds {trials} {runtime:.0f}s", flush=True)
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--task", required=True, choices=TASKS)
+    p.add_argument("--methods", nargs="+", default=["scan", "blindscan", "search"], choices=["scan", "blindscan", "search"])
+    p.add_argument("--cases", type=int, nargs="+", default=list(range(10)))
+    p.add_argument("--seed_base", type=int, default=2 * 10**6)
+    p.add_argument("--level", type=int, default=0, help="CelebA: also mix the features of this many of the deepest down blocks.")
+    p.add_argument("--budget", type=int, default=100)
+    p.add_argument("--grid", type=int, default=0, help="Only store image grids: 1 from the second phase on, 2 from the first.")
+    p.add_argument("--out", default="defaults/hynea/runs/blackbox_tasks_pilot")
+    main(p.parse_args())

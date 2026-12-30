@@ -20,7 +20,7 @@ import torch
 
 sys.path += [str(Path(__file__).resolve().parents[2]), str(Path(__file__).parent), str(Path(__file__).resolve().parents[1])]
 from full_loop import lead, rival  # noqa: E402
-from steering import ConvexMix, Projector, contrast  # noqa: E402
+from steering import ConvexMix, NoiseMix, Projector, contrast  # noqa: E402
 
 
 class Search:
@@ -152,6 +152,9 @@ def main(args):
         target = pick_target(logits, origin) if args.goal == "target" else None
         others = [c for c in logits.argsort(descending=True).tolist() if c != origin][: args.rivals if target is None else 1]
         space = ConvexMix(b.sampler, b.table[origin][None], b.table[others])
+        if args.space == "noise":
+            g = torch.Generator(b.device).manual_seed(5 * 10**7 + case)
+            space = NoiseMix(b.sampler, b.table[origin][None], torch.randn(space.k, *states[0].shape[1:], generator=g, device=b.device))
 
         @torch.no_grad()
         def probe(z):
@@ -207,6 +210,7 @@ if __name__ == "__main__":
     p.add_argument("--gpu", type=int, default=0)
     p.add_argument("--sut", default="default", choices=["default", "eff", "vit"])
     p.add_argument("--goal", default="any", choices=["any", "target"])
+    p.add_argument("--space", default="class", choices=["class", "noise"], help="noise: ablation, the same search on the starting noise.")
     p.add_argument("--methods", nargs="+", default=["projector", "scan", "random", "evolution", "search", "blindscan"])
     p.add_argument("--cases", type=int, nargs="+", default=list(range(10)))
     p.add_argument("--seed_base", type=int, default=2 * 10**6)

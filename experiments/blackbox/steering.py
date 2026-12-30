@@ -189,6 +189,27 @@ class ConvexMix:
         return out
 
 
+class NoiseMix(ConvexMix):
+    """Ablation: the same search on the starting noise. Each concept is another random noise, mixed in on the sphere, so every mix is valid noise.
+
+    There are as many directions as ConvexMix has paths (classes times phases). The class input stays that of the seed.
+    """
+
+    def __init__(self, sampler: Sampler, y_emb: Tensor, others: Tensor) -> None:
+        self.sampler, self.y_emb, self.basis, self.phases = sampler, y_emb, others, (0,)
+        self.k = len(others)
+
+    def __call__(self, z: Tensor, states: list[Tensor], batch: int = 20) -> Tensor:
+        out = []
+        for w in z.split(batch):
+            w = w.to(states[0])
+            x = (1 - w.sum(1))[:, None, None, None] * states[0] + torch.einsum("nc,cdhw->ndhw", w, self.basis.to(states[0]))
+            size = states[0].norm() * (1 - w.sum(1)) + w @ self.basis.to(states[0]).flatten(1).norm(dim=1)
+            x = x * (size / x.flatten(1).norm(dim=1))[:, None, None, None]
+            out.append(self.sampler(x, self.y_emb.expand(len(w), -1)))
+        return torch.cat(out)
+
+
 @torch.no_grad()
 def class_evidence(model: nn.Module, latents: Tensor, origin: int, other: int, times: tuple[float, ...] = (0.5, 0.6, 0.7, 0.8, 0.9), noises: int = 2) -> Tensor:
     """How much better the generator denoises clean latents under the original class than under the other one, per image.
