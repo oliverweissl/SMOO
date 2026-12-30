@@ -3,7 +3,7 @@
 Set MODELS to the models whose random search is finished. Usage: python -m experiments.search_validity
 """
 import json
-MODELS = ['qwen', 'intern']
+MODELS = ['qwen', 'kimi', 'intern', 'nemotron']
 import numpy as np, pandas as pd
 from pathlib import Path
 from scipy.optimize import minimize
