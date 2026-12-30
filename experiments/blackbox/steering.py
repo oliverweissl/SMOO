@@ -142,6 +142,53 @@ class TimedMix:
         return self.sampler(latent.expand(n, -1, -1, -1), lambda i: moved[:, phase(i)], hook, self.start)
 
 
+class ConvexMix:
+    """z holds one weight per phase and class: the share of that class in the class embedding during these denoising steps.
+
+    Weights are at least 0 and sum to at most 1 per phase, the original class gets the rest. Anything beyond is a class input the
+    generator never saw in training and gives broken textures. z = 0 is the seed, and steps before the first change are taken from it.
+    """
+
+    def __init__(self, sampler: Sampler, y_emb: Tensor, others: Tensor, phases: tuple[int, ...] = (0, 4, 8, 14)) -> None:
+        self.sampler, self.y_emb, self.basis, self.phases = sampler, y_emb, others - y_emb, phases
+        self.k = len(others) * len(phases)
+
+    def project(self, z: Tensor) -> Tensor:
+        w = z.view(len(z), len(self.phases), -1).clamp_min(0)
+        return (w / w.sum(-1, keepdim=True).clamp_min(1)).flatten(1)
+
+    def sample(self, n: int, gen: torch.Generator) -> Tensor:
+        """Random mixes: a random total share per phase, spread over random classes, starting at a random phase."""
+        p, c, device = len(self.phases), len(self.basis), self.basis.device
+        share = torch.rand(n, p, 1, generator=gen, device=device)
+        spread = torch.rand(n, p, c, generator=gen, device=device).clamp_min(1e-6).log().mul(-1) ** 3  # Mostly one or two classes.
+        late = torch.arange(p, device=device) >= torch.randint(p, (n, 1), generator=gen, device=device)
+        return (share * spread / spread.sum(-1, keepdim=True) * late[..., None]).flatten(1)
+
+    def warm(self, n: int) -> Tensor:
+        """Only the first class (the target), from every phase on, with n / phases shares up to 1."""
+        p, z = len(self.phases), torch.zeros(n, len(self.phases), len(self.basis), device=self.basis.device)
+        for i in range(n):
+            z[i, i % p :, 0] = (i // p + 1) / -(-n // p)
+        return z.flatten(1)
+
+    def __call__(self, z: Tensor, states: list[Tensor], batch: int = 20) -> Tensor:
+        """states: the seed's latents before every step. Images with the same first change are computed together."""
+        w = z.view(len(z), len(self.phases), -1).to(self.basis)
+        assert w.min() >= 0 and w.sum(-1).max() <= 1.001, "Not a mix of classes, call project first."
+        used = (w.sum(-1) > 0).float()
+        first = torch.where(used.any(1), used.argmax(1), len(self.phases) - 1)
+        moved, out = self.y_emb + torch.einsum("npc,cd->npd", w, self.basis), None
+        for f in first.unique().tolist():
+            for idx in (first == f).nonzero()[:, 0].split(batch):
+                m = moved[idx]
+                x = self.sampler(states[self.phases[f]].expand(len(idx), -1, -1, -1), lambda i: m[:, sum(i >= p for p in self.phases) - 1],
+                                 start=self.phases[f])
+                out = x.new_zeros(len(z), *x.shape[1:]) if out is None else out
+                out[idx] = x
+        return out
+
+
 @torch.no_grad()
 def class_evidence(model: nn.Module, latents: Tensor, origin: int, other: int, times: tuple[float, ...] = (0.5, 0.6, 0.7, 0.8, 0.9), noises: int = 2) -> Tensor:
     """How much better the generator denoises clean latents under the original class than under the other one, per image.

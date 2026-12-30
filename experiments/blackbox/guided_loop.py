@@ -19,14 +19,16 @@ from time import time
 
 import torch
 
-sys.path += [str(Path(__file__).resolve().parents[2]), str(Path(__file__).parent)]
+sys.path += [str(Path(__file__).resolve().parents[2]), str(Path(__file__).parent), str(Path(__file__).resolve().parents[1])]
+from evaluate import group  # noqa: E402
 from full_loop import lead, rival  # noqa: E402
-from steering import Projector, TimedMix, class_evidence, contrast  # noqa: E402
+from steering import ConvexMix, Projector, class_evidence, contrast  # noqa: E402
 
 
-def guided_search(probe, k, seed_logits, seed_evidence, target, warm, sigma, gen, method="projector", blind=False, budget=300, pop=20, top=8,
+def guided_search(probe, k, seed_logits, seed_evidence, target, warm, sample, project, sigma, gen, method="projector", blind=False, budget=300, pop=20, top=8,
                   window=100, margin=0.3, weight=1.0):
-    """probe(z) returns images, logits, visual change and evidence. warm(n, gen) returns the first samples or None.
+    """probe(z) returns images, logits, visual change and evidence. warm(n) returns the first samples or None, sample(n) random ones,
+    project(z) the closest allowed z.
 
     Returns the best failure and the history. A failure is better if visual change + weight * lost share of the evidence is smaller.
     With target None every wrong class counts as a failure (the rule of GIFTbench), otherwise only the target (the rule of Mimicry).
@@ -60,7 +62,7 @@ def guided_search(probe, k, seed_logits, seed_evidence, target, warm, sigma, gen
     while used < budget:
         n = min(pop, budget - used)
         if method == "search" or used == 0:
-            z = sigma * 2 ** (rand(n, 1) * 5 - 2) * randn(n, k)
+            z = sample(n)
             if used == 0 and warm is not None and method != "search":
                 first = warm(n // 2)
                 z[: len(first)] = first
@@ -75,9 +77,10 @@ def guided_search(probe, k, seed_logits, seed_evidence, target, warm, sigma, gen
                 jitter[0] = 0
                 z.append(at + rand(m, 1) * (1.5 if best else 3) * step + jitter)
             z = torch.cat(z)[:n]
+        z = project(z)
         x, logits, change, evidence = probe(z)
         used += n
-        e = evidence / seed_evidence
+        e = 1 - (seed_evidence - evidence) / seed_evidence.clamp_min(0.005)  # Seeds the generator itself is unsure about.
         cost = change + (0 if blind else weight) * (1 - e).clamp_min(0)
         merit = gain(logits).clamp_max(margin) - cost
         zs, ls, es, merits = torch.cat([zs, z]), torch.cat([ls, logits]), torch.cat([es, e]), torch.cat([merits, merit])
@@ -116,8 +119,7 @@ def main(args):
             folder = out / arm / "runs" / ("hynea_custom" + ("" if args.sut == "default" else f"_{args.sut}")) / f"custom_class_{origin}_{case}"
             if (folder / "stats.json").exists():
                 continue
-            phases = {"timed": (8, 18, 30), "joint": (8, 18, 30), "late": (15, 25, 37), "latejoint": (15, 25, 37)}[name]
-            space = TimedMix(b.sampler, b.table[origin][None], b.table[others], phases, (1, 2, 4), b.shift[:16] if "joint" in name else None)
+            space = ConvexMix(b.sampler, b.table[origin][None], b.table[others], {"convex": (0, 4, 8, 14), "late": (8,)}[name])
             start = time()
             with b.half:
                 if final is None:  # The seed's own evidence.
@@ -127,26 +129,19 @@ def main(args):
             @torch.no_grad()
             def probe(z):
                 with b.half:
-                    latent = torch.cat([space(c, states[space.start]) for c in z.split(args.batch)])
+                    latent = space(z, states, args.batch)
                     e = evidence(latent)
                 x = torch.cat([b.decode(c) for c in latent.split(args.batch)])
                 return x, b.sut(x), b.distance(x, image), e
 
-            def warm(n):  # Only the weight of the target (the first of the others): all phases, then single phases.
-                z = torch.zeros(n, space.k, device=b.device)
-                for i in range(n):
-                    phase, power = i % (len(phases) + 1), (i // (len(phases) + 1) + 1) / -(-n // (len(phases) + 1))
-                    z[i, [8 * p for p in (range(len(phases)) if phase == 0 else [phase - 1])]] = 0.7 * power
-                return z
-
             gen = torch.Generator(b.device).manual_seed(case)
-            best, history = guided_search(probe, space.k, logits, seed_evidence, target if args.goal == "target" else None, None if "cold" in flags else warm,
-                                          0.2 / len(phases) ** 0.5, gen, method, "blind" in flags, args.budget)
+            best, history = guided_search(probe, space.k, logits, seed_evidence, target if args.goal == "target" else None, None if "cold" in flags else space.warm,
+                                          lambda n: space.sample(n, gen), space.project, 0.1, gen, method, "blind" in flags, args.budget)
             runtime = time() - start
             for h in history:  # Only to measure, the search has ended.
                 x = h.pop("x")
-                h["valid"] = bool(b.referee(x[None].to(b.device)).argmax() == origin) if x is not None else False
-                h["valid2"] = bool(second(x[None].to(b.device)).argmax() == origin) if x is not None else False
+                h["valid"] = bool(b.referee(x[None].to(b.device)).argmax().item() in group(origin)) if x is not None else False
+                h["valid2"] = bool(second(x[None].to(b.device)).argmax().item() in group(origin)) if x is not None else False
             result = best["logits"].argmax().item()
             hit = result == target if args.goal == "target" else result != origin
             folder.mkdir(parents=True, exist_ok=True)
@@ -166,10 +161,10 @@ if __name__ == "__main__":
     p.add_argument("--gpu", type=int, default=0)
     p.add_argument("--sut", default="default", choices=["default", "eff", "vit"])
     p.add_argument("--goal", default="target", choices=["target", "any"])
-    p.add_argument("--arms", nargs="+", default=["joint_projector", "timed_projector", "joint_random", "joint_evolution", "joint_search", "joint_projector_blind"])
+    p.add_argument("--arms", nargs="+", default=["convex_projector", "convex_search", "convex_random", "convex_evolution", "convex_projector_blind", "convex_projector_cold"])
     p.add_argument("--cases", type=int, nargs="+", default=list(range(10)))
     p.add_argument("--seed_base", type=int, default=2 * 10**6)
     p.add_argument("--budget", type=int, default=300)
     p.add_argument("--batch", type=int, default=20)
-    p.add_argument("--out", default="defaults/hynea/runs/blackbox_guided_pilot")
+    p.add_argument("--out", default="defaults/hynea/runs/blackbox_convex_pilot")
     main(p.parse_args())

@@ -21,6 +21,13 @@ from torchvision.transforms.v2.functional import center_crop, resize
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 SIZE = 256  # Every image is compared at this size, all generators but the one of GIFTbench produce it or larger faces.
+# Broad objects a human can tell apart. Decision of the user (2026-12-30): a result is still valid if the species is unclear but, for example,
+# a shark is still visible. Classes that are not listed form their own group. Used for all methods.
+GROUPS = [{2, 3, 4}, {5, 6}, {7, 8}]  # Sharks, rays, chickens.
+
+
+def group(label: int) -> set[int]:
+    return next((g for g in GROUPS if label in g), {label})
 
 
 @dataclass
@@ -94,8 +101,10 @@ def evaluate(cases: list[Case], task: str, sut, referee, lpips) -> dict[str, np.
                 row |= {"seed_correct": ranking[0] == c.label, "flip": after.argmax().item() != ranking[0],
                         "second_class": after.argmax().item() == ranking[1]}
                 for name, x in (("referee_seed", c.seed), ("referee_result", c.result)):
-                    row[name] = referee(x[None].to(lpips.device))[0].argmax().item() == c.label
+                    seen = referee(x[None].to(lpips.device))[0].argmax().item()
+                    row[name] = seen == c.label
                 row["valid_flip"] = row["flip"] and row["referee_result"]
+                row["object_flip"] = row["flip"] and seen in group(c.label)  # seen: class of the result according to the referee.
             else:
                 changed = (before > 0) != (after > 0)
                 row |= {"flip": changed[c.label].item(), "others_changed": (changed.sum() - changed[c.label].int()).item() / (len(changed) - 1)}

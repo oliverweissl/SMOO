@@ -61,7 +61,19 @@ def test_guided_search_keeps_the_best_failure(method, target, blind):
 
     images, sut, seed = problem(gap=2.0)
     probe = lambda z: (z, sut(z), z.norm(dim=1) / 10, 1 - z[:, 0].abs())
-    best, history = guided_search(probe, 32, seed, torch.tensor(1.0), target, None, 0.5, torch.Generator().manual_seed(0), method, blind, budget=290)
+    best, history = guided_search(probe, 32, seed, torch.tensor(1.0), target, None, lambda n: torch.randn(n, 32), lambda z: z, 0.5,
+                                  torch.Generator().manual_seed(0), method, blind, budget=290)
     assert (best["logits"].argmax() == 7 if target else best["logits"].argmax() != 3) and history[-1]["used"] == 290
     costs = [h["cost"] for h in history if h["cost"] is not None]
     assert costs == sorted(costs, reverse=True) and costs[-1] == best["cost"].item()
+
+
+def test_convex_mix_only_allows_real_mixes():
+    from steering import ConvexMix
+
+    space = ConvexMix(None, torch.zeros(1, 6), torch.randn(5, 6), (0, 4, 8))
+    for z in (space.project(torch.randn(50, 15) * 3), space.sample(50, torch.Generator().manual_seed(0)), space.warm(12)):
+        w = z.view(-1, 3, 5)
+        assert w.min() >= 0 and w.sum(-1).max() <= 1.001
+        assert torch.allclose(space.project(z), z, atol=1e-5)
+    assert (space.warm(12).view(-1, 3, 5)[..., 1:] == 0).all()
