@@ -364,7 +364,7 @@ def rq1_table(df: pd.DataFrame, n_of, rs: pd.DataFrame) -> str:
         r"Attack effectiveness (ASR$\uparrow$ in \%) and modification size "
         r"(SSIM$\uparrow$, NED$\downarrow$) by scene and regime. Bold marks the best \tool regime. Grey rows are "
         r"random search (RS) on the same inputs, underlined where it is better than \tool.",
-        "tab:rq1new", rs=rs, n_of=n_of, colsep="2.5pt",
+        "tab:rq1new", rs=rs, n_of=n_of, colsep="5pt",
     )
 
 
