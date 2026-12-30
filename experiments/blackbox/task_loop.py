@@ -151,8 +151,9 @@ class Driving:
 
 
 class CelebA:
-    CLASSES = {1: "Arched_Eyebrows", 6: "Big_Lips", 7: "Big_Nose", 13: "Chubby", 15: "Eyeglasses", 16: "Goatee", 18: "Heavy_Makeup", 20: "Male", 31: "Smiling",
-               35: "Wearing_Hat"}
+    # Eyeglasses, Smiling and Bangs are the attributes GIFTbench supports.
+    CLASSES = {1: "Arched_Eyebrows", 5: "Bangs", 6: "Big_Lips", 7: "Big_Nose", 13: "Chubby", 15: "Eyeglasses", 16: "Goatee", 18: "Heavy_Makeup", 20: "Male",
+               31: "Smiling"}
 
     def __init__(self, device, batch, args):
         from diffusers import DDIMScheduler
@@ -160,7 +161,7 @@ class CelebA:
         from models.predictors.load import load_celeba_classifier
         from src.manipulator.diffusion_manipulator._load_models import load_ldm_celebhq
 
-        self.device, self.batch = device, batch
+        self.device, self.batch, self.same = device, batch, args.same
         self.unet, self.vae, scheduler = load_ldm_celebhq(device)
         self.scheduler = DDIMScheduler.from_config(scheduler.config)
         self.scheduler.set_timesteps(STEPS, device=device)
@@ -220,6 +221,9 @@ class CelebA:
         opposite = self.sign * self.bank_logits[:, label]
         clear = opposite.argsort()[: max(8, int((opposite < 0).sum()) // 2)]
         order = clear[torch.where(opposite < 0, distance, 1e3 + opposite)[clear].argsort()[:8]]
+        if self.same:  # Faces with the same prediction as the seed: the 32 closest to the decision boundary, and of these the eight most similar ones.
+            near = torch.where(opposite > 0, opposite, 1e3).argsort()[:32]
+            order = near[distance[near].argsort()[:8]]
         self.concepts, self.donors = order.tolist(), {}
 
         def keep(key, h):
@@ -307,6 +311,7 @@ if __name__ == "__main__":
     p.add_argument("--seed_base", type=int, default=2 * 10**6)
     p.add_argument("--level", type=int, default=0, help="CelebA: also mix the features of this many of the deepest down blocks.")
     p.add_argument("--bank", type=int, default=1024, help="CelebA: number of generated faces the mixed features are chosen from.")
+    p.add_argument("--same", action="store_true", help="CelebA: mix faces with the same predicted value, so that the attribute itself is not mixed in.")
     p.add_argument("--budget", type=int, default=100)
     p.add_argument("--grid", type=int, default=0, help="Only store image grids: 1 from the second phase on, 2 from the first.")
     p.add_argument("--out", default="defaults/hynea/runs/blackbox_tasks_pilot")
