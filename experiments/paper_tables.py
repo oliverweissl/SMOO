@@ -19,7 +19,7 @@ ROWS = {"MODUS": r"\hl\toolrow", "Mimicry": r"\mimicryrow", "GIFTbench": r"\mrmr
 TFLOPS = {("Mimicry", "imagenet"): 401 / 268, ("Mimicry", "celeba"): 55 / 744, ("GIFTbench", "imagenet"): 7387 / 700}
 # Measure, better direction, decimals, show the standard deviation, tasks it exists for.
 EFFECT = [("flip", 1, 2, False, "imagenet celeba yolo"), ("valid_flip", 1, 2, False, "imagenet"), ("object_flip", 1, 2, False, "imagenet"),
-          ("others_changed", -1, 2, False, "celeba"), ("ms_ssim", 1, 3, True, "imagenet celeba yolo"), ("lpips", -1, 3, True, "imagenet celeba yolo"),
+          ("escape", -1, 2, False, "imagenet celeba"), ("ms_ssim", 1, 3, True, "imagenet celeba yolo"), ("lpips", -1, 3, True, "imagenet celeba yolo"),
           ("diversity", 1, 3, False, "imagenet celeba yolo"), ("trace_difference", -1, 1, False, "imagenet celeba yolo")]
 COST = [("evaluations", -1, 0, True, "imagenet celeba yolo"), ("first_failure", -1, 0, True, "imagenet celeba yolo"),
         ("runtime", -1, 1, False, "imagenet celeba yolo"), ("tflops", -1, 0, True, "imagenet celeba yolo")]
@@ -27,7 +27,13 @@ COST = [("evaluations", -1, 0, True, "imagenet celeba yolo"), ("first_failure", 
 
 def load(name):
     file = RESULTS / f"{name}.json"
-    return {m: {k: np.array(v) for k, v in d.items()} for m, d in json.loads(file.read_text()).items()} if file.exists() else {}
+    data = {m: {k: np.array(v) for k, v in d.items()} for m, d in json.loads(file.read_text()).items()} if file.exists() else {}
+    for d in data.values():  # Escape ratio, not normalized: not the second most likely class (also if unchanged), or share of other attributes changed.
+        if "second_class" in d:
+            d["escape"] = 1 - d["second_class"]
+        elif "others_changed" in d:
+            d["escape"] = d["others_changed"]
+    return data
 
 
 def center(key, values):
@@ -83,7 +89,7 @@ def comparison(measures):
 
 def ablation():
     versions = [("MODUS", r"\hl\toolrow"), ("random_paths", "Random paths and shares"), ("random_mixes", "Random mixes"), ("noise", "Starting noise")]
-    measures, data = [m for m in EFFECT if m[0] != "others_changed"], load("ablation")
+    measures, data = [m for m in EFFECT if m[0] != "escape"], load("ablation")
     raw = [(wilcoxon(d[k] - data["MODUS"][k]).pvalue if np.any(d[k] != data["MODUS"][k]) else 1.0, m, k, np.mean(d[k] - data["MODUS"][k]) * sign)
            for m, d in data.items() if m != "MODUS" for k, sign in (("valid_flip", 1), ("ms_ssim", 1), ("lpips", -1))]
     tests, adjusted = {}, 0.0
