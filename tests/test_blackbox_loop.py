@@ -39,3 +39,29 @@ def test_search_never_exceeds_the_budget():
 
 def test_lead_is_positive_only_for_the_predicted_target():
     assert lead(torch.tensor([[1.0, 3.0, 2.0], [1.0, 2.0, 3.0]]), 1).tolist() == [1.0, -1.0]
+
+
+@pytest.mark.parametrize("target", [7, None])
+@pytest.mark.parametrize("method", ["projector", "evolution", "random", "search"])
+def test_shrink_search_keeps_the_smallest_failure(method, target):
+    from shrink_loop import shrink_search
+
+    images, sut, seed = problem(gap=2.0)
+    best, history = shrink_search(images, sut, lambda x: x.norm(dim=1), 32, seed, target, 0.5, torch.Generator().manual_seed(0), method, budget=290)
+    assert (best["logits"].argmax() == 7 if target else best["logits"].argmax() != 3) and history[-1]["used"] == 290
+    found = [h["best_lpips"] for h in history if h["best_lpips"]]
+    assert found == sorted(found, reverse=True) and found[-1] == best["lpips"].item()
+
+
+@pytest.mark.parametrize("blind", [False, True])
+@pytest.mark.parametrize("target", [7, None])
+@pytest.mark.parametrize("method", ["projector", "evolution", "random", "search"])
+def test_guided_search_keeps_the_best_failure(method, target, blind):
+    from guided_loop import guided_search
+
+    images, sut, seed = problem(gap=2.0)
+    probe = lambda z: (z, sut(z), z.norm(dim=1) / 10, 1 - z[:, 0].abs())
+    best, history = guided_search(probe, 32, seed, torch.tensor(1.0), target, None, 0.5, torch.Generator().manual_seed(0), method, blind, budget=290)
+    assert (best["logits"].argmax() == 7 if target else best["logits"].argmax() != 3) and history[-1]["used"] == 290
+    costs = [h["cost"] for h in history if h["cost"] is not None]
+    assert costs == sorted(costs, reverse=True) and costs[-1] == best["cost"].item()

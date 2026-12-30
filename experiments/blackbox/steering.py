@@ -12,14 +12,22 @@ class Sampler:
         self.null = model.y_embedder.num_classes
 
     @torch.no_grad()
-    def __call__(self, noise: Tensor, y_emb: Tensor, hook=None) -> Tensor:
-        """hook(block index, tokens of both guidance halves, step) returns the changed tokens."""
+    def __call__(self, noise: Tensor, y_emb: Tensor, hook=None, start: int = 0, states: list | None = None) -> Tensor:
+        """hook(block index, tokens of both guidance halves, step) returns the changed tokens. y_emb may be a function of the step.
+
+        With start > 0, noise is the latent before that step and only the remaining steps are computed.
+        A list passed as states receives the latent before every step.
+        """
         m, n = self.model, noise.size(0)
-        y = torch.cat([y_emb, m.y_embedder.embedding_table.weight[self.null].expand(n, -1)])
+        null = m.y_embedder.embedding_table.weight[self.null].expand(n, -1)
         grid, x = torch.linspace(1, 0, self.steps + 1, device=noise.device), noise
         for i, (t, t_next) in enumerate(zip(grid[:-1], grid[1:])):
+            if i < start:
+                continue
+            if states is not None:
+                states.append(x)
             h = m.x_embedder(torch.cat([x, x])) + m.pos_embed
-            c = m.t_embedder(t.expand(2 * n)) + y
+            c = m.t_embedder(t.expand(2 * n)) + torch.cat([y_emb(i) if callable(y_emb) else y_emb, null])
             for b, block in enumerate(m.blocks):
                 h = block(h, c)
                 if hook is not None:
@@ -62,6 +70,7 @@ class Space:
 
     def __init__(self, name: str, sampler: Sampler, k: int, depth: int, shift: Tensor, token_dirs: list[Tensor], seed: int = 0) -> None:
         self.name, self.sampler, self.k, self.depth = name, sampler, k, depth
+        self.start = 0  # First changed step. The caller then passes the seed's latent before that step instead of the noise.
         p = next(sampler.model.parameters())
         g = torch.Generator().manual_seed(seed)
         table = sampler.model.y_embedder.embedding_table.weight[: sampler.null].float().cpu()
@@ -103,7 +112,56 @@ class Space:
             def hook(b, h, i):
                 return h + ((h @ self.down[b].T) * core[:, b, None]) @ self.up[b] if b < self.depth else h
 
-        return self.sampler(noise, y_emb, hook)
+        return self.sampler(noise, y_emb, hook, self.start)
+
+
+class TimedMix:
+    """z holds one weight per class and phase of the denoising: how far the class embedding moves towards that class, and when.
+
+    Steps before the first phase stay as in the seed, so its layout is kept. z = 0 gives the seed.
+    """
+
+    def __init__(self, sampler: Sampler, y_emb: Tensor, others: Tensor, phases: tuple[int, ...] = (15, 25, 37), scales: tuple[float, ...] = (1, 2, 4),
+                 shift: Tensor | None = None, depth: int = 8) -> None:
+        """With shift (S, tokens, D), S further entries of z move the output of block depth along these directions."""
+        self.sampler, self.y_emb, self.start, self.phases = sampler, y_emb, phases[0], phases
+        self.basis = others - y_emb
+        # Later phases have less effect, so their weights are scaled up to make all entries of z comparable.
+        self.scales = torch.tensor(scales, dtype=y_emb.dtype, device=y_emb.device)[: len(phases)]
+        self.mix, self.depth, self.shift = len(others) * len(phases), depth, None if shift is None else shift.to(y_emb)
+        self.k = self.mix + (0 if shift is None else len(shift))
+
+    def __call__(self, z: Tensor, latent: Tensor) -> Tensor:
+        n = len(z)
+        weights = z[:, : self.mix].reshape(n, len(self.phases), -1).to(self.basis)
+        moved = self.y_emb + torch.einsum("npc,p,cd->npd", weights, self.scales, self.basis)
+        phase, hook = (lambda i: sum(i >= p for p in self.phases) - 1), None
+        if self.shift is not None:
+            delta = torch.einsum("nk,ktd->ntd", z[:, self.mix :].to(self.shift), self.shift).repeat(2, 1, 1)
+            hook = lambda b, h, i: h + delta if b == self.depth - 1 else h
+        return self.sampler(latent.expand(n, -1, -1, -1), lambda i: moved[:, phase(i)], hook, self.start)
+
+
+@torch.no_grad()
+def class_evidence(model: nn.Module, latents: Tensor, origin: int, other: int, times: tuple[float, ...] = (0.5, 0.6, 0.7, 0.8, 0.9), noises: int = 2) -> Tensor:
+    """How much better the generator denoises clean latents under the original class than under the other one, per image.
+
+    Positive: the generator still sees the original class. Uses no classifier and no SUT. The noise is the same for all images.
+    """
+    g, table = torch.Generator(latents.device).manual_seed(0), model.y_embedder.embedding_table.weight
+    n, x0, total = len(latents), latents.float(), 0.0
+    for _ in range(noises):
+        eps = torch.randn(1, *latents.shape[1:], generator=g, device=latents.device)
+        for t in times:
+            xt = (1 - t) * x0 + t * eps
+            c = model.t_embedder(torch.full((2 * n,), t, device=latents.device)) + table[[origin, other]].repeat_interleave(n, 0)
+            h = model.x_embedder(torch.cat([xt, xt])) + model.pos_embed
+            for block in model.blocks:
+                h = block(h, c)
+            v = model.unpatchify(model.final_layer(h, c)).float()
+            error = ((v - (eps - x0).repeat(2, 1, 1, 1)) ** 2).flatten(1).mean(1).view(2, n)
+            total = total + (error[1] - error[0]) / (error[1] + error[0])
+    return total / (noises * len(times))
 
 
 class Projector:
