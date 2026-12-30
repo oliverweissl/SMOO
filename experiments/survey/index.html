@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Image study</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Ccircle cx=%278%27 cy=%278%27 r=%277%27 fill=%27%232a5db0%27/%3E%3C/svg%3E">
+<style>
+:root{--bg:#fff;--fg:#1c1e21;--mut:#5f6670;--line:#d9dde3;--acc:#2a5db0;--ok:#e8f0fb}
+@media (prefers-color-scheme:dark){:root{--bg:#16181c;--fg:#e8eaed;--mut:#9aa0a8;--line:#363b43;--acc:#7aa7ee;--ok:#1f2a3d}}
+body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.5 system-ui,sans-serif}
+main{max-width:680px;margin:0 auto;padding:24px 16px 80px}
+h1{font-size:1.4rem}.mut{color:var(--mut);font-size:.95rem}
+.card{border:1px solid var(--line);border-radius:10px;padding:16px;margin:16px 0}
+.card.done{background:var(--ok)}[hidden]{display:none!important}
+.q{font-weight:600;margin:0 0 8px}.txt{font-size:1.1rem;padding:8px 12px;border-left:4px solid var(--acc);margin:8px 0 12px}
+label{display:block;padding:6px 8px;border-radius:6px;cursor:pointer}label:hover{background:var(--ok)}
+.scale{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;text-align:center}
+.scale label{border:1px solid var(--line)}.scale small{display:block;color:var(--mut)}
+button{font:inherit;padding:8px 18px;border-radius:8px;border:1px solid var(--acc);background:var(--acc);color:#fff;cursor:pointer;margin-top:8px}
+button:disabled{opacity:.4;cursor:default}button.sec{background:none;color:var(--acc)}
+.bar{height:6px;background:var(--line);border-radius:3px}.bar i{display:block;height:100%;background:var(--acc);border-radius:3px}
+.pic{display:block;width:min(100%,384px);aspect-ratio:1;margin:0 auto;border-radius:6px;background:var(--line)}
+.wait{border:3px solid #c0392b;background:#fdecea;color:#7a1f16;border-radius:10px;padding:20px;margin:16px 0;text-align:center}
+.wait h2{margin:0 0 8px;font-size:1.5rem}.wait.ok{border-color:#2e8b57;background:#e6f6ec;color:#17502f}
+.spin{width:36px;height:36px;margin:12px auto 0;border:5px solid #e6b0aa;border-top-color:#c0392b;border-radius:50%;animation:sp 1s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.load{text-align:center;padding:30vh 0 0;color:var(--mut)}.load .spin{border-color:var(--line);border-top-color:var(--acc)}
+input[type=radio]{width:18px;height:18px;vertical-align:middle}
+@media (max-width:520px){body{font-size:16px}main{padding:16px 12px 64px}label{padding:10px 8px}
+.scale{gap:4px}.scale label{padding:8px 2px}.scale small{font-size:.65rem;line-height:1.1;min-height:2.2em}
+button{width:100%;padding:12px 18px}.wait{padding:14px}.wait h2{font-size:1.25rem}}
+</style></head><body><main id="app"><div class="load"><div class="spin"></div><p>Loading study&hellip;</p></div></main>
+<script src="config.js"></script>
+<script>
+const BESAMPLE_REDIRECT = "https://step.besample.app/study/other/redirect?battempt={battempt}&completion_code={completion_code}";
+const ENDPOINT = window.SURVEY_ENDPOINT || "";  // config.js: POST target for the answers, GET returns the number of answers per item
+const app = document.getElementById("app");
+const $ = (h) => { const t = document.createElement("template"); t.innerHTML = h.trim(); return t.content.firstChild; };
+const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const qs = new URLSearchParams(location.search);
+// optional Besample panel: only participants arriving with its params are sent back; the completion code (bnum * bkey) is computed by the endpoint, the key never reaches the page
+const bs = qs.get("battempt") ? { battempt: qs.get("battempt"), bnum: qs.get("bnum") || "", bpid: qs.get("bpid") || "" } : null;
+const pid = qs.get("pid") || (bs && bs.bpid) || (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2));
+const session = { participant: pid, balanced: false, started: new Date().toISOString(), profile: {}, trials: [] };
+if (bs) { session.besample = { bpid: bs.bpid, battempt: bs.battempt, bnum: bs.bnum }; }
+let trials = [], idx = 0, total = 0;
+
+function esc(s) { return s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])); }
+
+async function fetchCounts() {
+  if (!ENDPOINT) return null;
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), 6000);  // fall back to unbalanced assignment
+  try { return await (await fetch(ENDPOINT, { cache: "no-store", signal: ac.signal })).json(); } catch (e) { return null; } finally { clearTimeout(t); }
+}
+
+// Every participant rates one complete batch, since the methods are compared within participants. The batch with fewer participants comes first,
+// ?batch=1 or ?batch=2 fixes it. The order of the images is random for everyone.
+function assign(data, counts) {
+  const fixed = Number(qs.get("batch")), n = data.batches.map(b => counts?.[b[0].id] || 0), least = Math.min(...n);
+  const batch = fixed >= 1 && fixed <= n.length ? fixed - 1 : shuffle([...n.keys()].filter(b => n[b] === least))[0];
+  session.profile.batch = batch + 1;
+  return shuffle([...data.batches[batch]]);
+}
+
+async function init() {
+  const countsP = fetchCounts();  // slow cross-origin call: runs in the background while the intro is read
+  const data = await (await fetch("items.json")).json();
+  total = data.batches[0].length;
+  intro(async () => {
+    const counts = await countsP;
+    session.balanced = !!counts;
+    trials = assign(data, counts);
+    trials.forEach(t => { new Image().src = `images/${t.id}.png`; });
+  });
+}
+
+function intro(prepare) {
+  app.replaceChildren($(`<div>
+    <h1>Image study</h1>
+    <p>You will see <b>${total} images</b>, one after the other. For every image you answer two short questions: how realistic it looks, and whether you see a certain object or animal in it. The study takes about <b>10 minutes</b>.</p>
+    <p>Some images are unusual or contain errors. There are no right or wrong opinions, we are interested in your impression. If you do not know an animal, you may choose "Unsure".</p>
+    <div class="card done"><p><b>Once confirmed, an answer cannot be changed.</b></p>
+      <p><b>Attention checks are included. If you fail them, your answers may be rejected.</b></p></div>
+    <p>The study is anonymous, we do not collect personal data, and you can stop at any time by closing the page.</p>
+    <button id="go">Start</button></div>`));
+  const go = document.getElementById("go");
+  go.onclick = async () => { go.disabled = true; go.textContent = "Loading\u2026"; await prepare(); show(); };
+}
+
+function choice(name, opts) {
+  return opts.map(([v, l]) => `<label><input type="radio" name="${name}" value="${v}"> ${l}</label>`).join("");
+}
+
+function show() {
+  if (idx >= trials.length) return finish();
+  const t = trials[idx], rec = { item: t.id, order: idx, t_start: Date.now() };
+  app.replaceChildren($(`<div>
+    <div class="mut">Image ${idx + 1} of ${trials.length}</div><div class="bar"><i style="width:${100 * idx / trials.length}%"></i></div>
+    <div class="card"><img class="pic" src="images/${t.id}.png" alt="Image to rate"></div>
+    <div class="card"><p class="q">How realistic is the image to you?</p>
+      <div class="scale">${[1, 2, 3, 4, 5].map(v => `<label><input type="radio" name="realism" value="${v}"><br>${v}<small>${["very low realism", "", "", "", "could happen in the real world"][v - 1] || "&nbsp;"}</small></label>`).join("")}</div></div>
+    <div class="card"><p class="q">Do you see ${esc(t.object)} in the image?</p>${choice("label", [["yes", "Yes"], ["no", "No"], ["unsure", "Unsure"]])}</div>
+    <button id="next" disabled>${idx === trials.length - 1 ? "Confirm and finish" : "Confirm and continue"}</button></div>`));
+  const next = document.getElementById("next"), value = (n) => document.querySelector(`[name=${n}]:checked`)?.value;
+  app.firstChild.addEventListener("change", () => next.disabled = !(value("realism") && value("label")));
+  next.onclick = () => {
+    Object.assign(rec, { realism: value("realism"), label: value("label"), t_end: Date.now() });
+    session.trials.push(rec); idx++; window.scrollTo(0, 0); show();
+  };
+}
+
+async function finish() {
+  session.finished = new Date().toISOString();
+  const guard = (e) => { e.preventDefault(); e.returnValue = ""; };
+  window.addEventListener("beforeunload", guard);
+  app.replaceChildren($(`<div><h1>Almost done: your answers are being uploaded</h1>
+    <div class="wait" id="box"><h2>&#9888; PLEASE WAIT. DO NOT CLOSE THIS PAGE!</h2>
+      <p><b>Your answers are being uploaded right now. Your participation only counts once the upload is complete.</b></p>
+      <p>Keep this page open until this box turns green and says "Upload complete".</p><div class="spin" id="sp"></div></div></div>`));
+  const box = document.getElementById("box");
+  try {
+    if (!ENDPOINT) throw 0;
+    // cross-origin endpoints (e.g. Google Apps Script) answer opaquely: send as text/plain without CORS preflight
+    const cross = /^https?:/.test(ENDPOINT);
+    // Besample respondents need the reply (the code), so they use a readable CORS request; text/plain still avoids the preflight
+    const r = await fetch(ENDPOINT, { method: "POST", mode: cross && !bs ? "no-cors" : cross ? "cors" : "same-origin", headers: { "Content-Type": cross ? "text/plain" : "application/json" }, body: JSON.stringify(session) });
+    if (!cross && !r.ok) throw 0;
+    let code = "";
+    if (bs) { const j = await r.json(); if (!j.ok) throw 0; code = j.code || ""; }
+    window.removeEventListener("beforeunload", guard);
+    box.className = "wait ok";
+    box.innerHTML = "<h2>&#10003; Upload complete. Thank you!</h2><p><b>Your answers were submitted. You can now close this page.</b></p>";
+    if (bs && !code) {
+      box.innerHTML = "<h2>&#10003; Upload complete</h2><p><b>Your answers were submitted, but no completion code could be issued. Please contact the study team via Besample.</b></p>";
+    } else if (bs) {
+      const url = BESAMPLE_REDIRECT.replace("{battempt}", encodeURIComponent(bs.battempt)).replace("{completion_code}", encodeURIComponent(code));
+      box.innerHTML = `<h2>&#10003; Upload complete. Thank you!</h2><p><b>Your answers were submitted.</b></p>
+        <p>You are being sent back to Besample. If nothing happens, <a href="${url}">click here</a>, or enter this completion code manually: <b>${esc(code)}</b></p>`;
+      setTimeout(() => { location.href = url; }, 3000);
+    }
+  } catch (e) {
+    window.removeEventListener("beforeunload", guard);
+    box.innerHTML = "<h2>&#9888; Upload failed</h2><p><b>Please download your answers below and send the file to the study team. Your participation only counts once we received it.</b></p>";
+    const a = $(`<p><a download="responses_${pid}.json">Download answers</a></p>`);
+    a.firstChild.href = URL.createObjectURL(new Blob([JSON.stringify(session)], { type: "application/json" }));
+    box.appendChild(a);
+  }
+}
+init();
+</script></body></html>

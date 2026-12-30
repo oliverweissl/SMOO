@@ -2,21 +2,24 @@
 
 Two batches. Each has one image per class and method (10 MODUS, 10 Mimicry, 2 GIFTbench) and one attention check, so 23 images with two questions each.
 Images are drawn at random with a fixed seed from all test cases with a changed prediction, by the same rule for every method, and nobody picks by hand.
-Written before the final runs were finished (2026-12-30). File names do not reveal the method, the key is in batch_<n>_key.csv and is not for the raters.
+Written before the final runs were finished (2026-12-30). <output dir>/site is the website (GitHub Pages). Its file names do not reveal the method;
+key.csv does and must not be published before the study is over.
 
-Usage: python survey_images.py <output dir> <evaluation json> MODUS=<folder> Mimicry=<folder> GIFTbench=<folder>
+Usage: python build.py <output dir> <evaluation json> MODUS=<folder> Mimicry=<folder> GIFTbench=<folder>
 """
 
 import csv
 import json
 import random
+import secrets
+import shutil
 import sys
 from pathlib import Path
 
 from torchvision.transforms.v2.functional import resize
 from torchvision.utils import save_image
 
-sys.path.append(str(Path(__file__).parent))
+sys.path.append(str(Path(__file__).parents[1]))
 from evaluate import read  # noqa: E402
 
 CLASSES = {1: "a goldfish", 2: "a great white shark", 3: "a tiger shark", 4: "a hammerhead shark", 5: "an electric ray", 6: "a stingray", 7: "a rooster",
@@ -39,21 +42,24 @@ def main():
             if method == "MODUS" and label == 963:  # Attention check: an unchanged pizza, asked for a goldfish.
                 for batch in batches:
                     batch.append((cases[rng.choice(pool)].seed, CLASSES[1], "attention", label, "", "No"))
-    for b, batch in enumerate(batches, 1):
-        folder = out / f"batch_{b}"
-        folder.mkdir(parents=True)  # Fails if it exists, a published selection is never overwritten.
-        rng.shuffle(batch)
-        with open(out / f"batch_{b}_questions.csv", "w", newline="") as q, open(out / f"batch_{b}_key.csv", "w", newline="") as k:
-            questions, key = csv.writer(q), csv.writer(k)
-            questions.writerow(["image", "question_1", "question_2"])
-            key.writerow(["image", "method", "class", "case", "expected_answer"])
-            for n, (image, name, method, label, i, expected) in enumerate(batch, 1):
-                file = f"{n:02d}.png"
-                save_image(resize(image, [SIZE, SIZE], antialias=True).clamp(0, 1), folder / file)
-                questions.writerow([file, "How realistic is the image to you? (1 is very low realism, 5 is could happen in the real world)",
-                                    f"Do you see {name} in the image? (Yes / No / Unsure)"])
-                key.writerow([file, method, label, i, expected])
-        print(f"batch {b}: {len(batch)} images")
+    images, site = out / "site/images", []
+    images.mkdir(parents=True)  # Fails if it exists, a published selection is never overwritten.
+    for file in ("index.html", "config.js"):
+        shutil.copy(Path(__file__).parent / file, out / "site" / file)
+    (out / "site/.nojekyll").touch()
+    with open(out / "key.csv", "w", newline="") as f:
+        key = csv.writer(f)
+        key.writerow(["item", "batch", "method", "class", "case", "expected_answer"])
+        for b, batch in enumerate(batches, 1):
+            rng.shuffle(batch)
+            site.append([])
+            for image, name, method, label, i, expected in batch:
+                item = "i" + secrets.token_hex(5)
+                save_image(resize(image, [SIZE, SIZE], antialias=True).clamp(0, 1), images / f"{item}.png")
+                site[-1].append({"id": item, "object": name})
+                key.writerow([item, b, method, label, i, expected])
+            print(f"batch {b}: {len(batch)} images")
+    (out / "site/items.json").write_text(json.dumps({"batches": site}))
 
 
 if __name__ == "__main__":
