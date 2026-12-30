@@ -35,7 +35,7 @@ mpl.rcParams.update({
 })
 
 # Final runs of the black-box search, one line per SUT. SUTs that have not finished are left out.
-RUNS = HERE.parent / "defaults/hynea/runs/blackbox_final_v5/any/scan/runs"
+RUNS = HERE.parent / "defaults/hynea/runs/blackbox_final_v6/class/scan/runs"
 SUTS = {"WideResNet": ("hynea_custom", "#6a4ce2", "o"), "EfficientNetV2": ("hynea_custom_eff", "#a87900", "s"), "ViT": ("hynea_custom_vit", "#d6457f", "^")}
 STARTS = [0, 4, 8, 14]  # First denoising step of every phase.
 CASES = 100

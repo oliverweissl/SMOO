@@ -78,3 +78,16 @@ def test_one_round_end_to_end(setup, name, wanted):
     assert 0.005 < torch.tensor(r["lpips"]).median() < 0.08
     assert r["target"] == (ranking[1] if wanted is None else wanted)
     assert len(mix_classes(sampler, *common, wanted)["margin"]) == 10
+
+
+def test_to_8bit_equals_the_saved_png(tmp_path):
+    """The search must judge the same image as the evaluation, which reads the PNG."""
+    from evaluate import read_png
+    from steering import to_8bit
+    from torchvision.utils import save_image
+
+    x = torch.rand(3, 32, 32) * 1.2 - 0.1
+    save_image(x, tmp_path / "x.png")
+    assert torch.equal(read_png(tmp_path / "x.png"), to_8bit(x))
+    save_image(to_8bit(x), tmp_path / "y.png")
+    assert torch.equal(read_png(tmp_path / "y.png"), to_8bit(x))

@@ -13,7 +13,7 @@ import torch
 sys.path += [str(Path(__file__).resolve().parents[2]), str(Path(__file__).parent)]
 from full_loop import SIGMA  # noqa: E402
 from space_test import CLASSES, pick_target  # noqa: E402
-from steering import Sampler, Space  # noqa: E402
+from steering import Sampler, Space, to_8bit  # noqa: E402
 
 
 class Bench:
@@ -39,7 +39,7 @@ class Bench:
     def decode(self, z):
         with self.half:
             x = self.sit.vae.decode(z / self.sit.latents_scale + self.sit.latents_bias).sample
-        return (x.float() * 0.5 + 0.5).clamp(0, 1)
+        return to_8bit(x.float() * 0.5 + 0.5)
 
     @torch.no_grad()
     def run(self, f, x):

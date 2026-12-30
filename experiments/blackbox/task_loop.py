@@ -17,7 +17,7 @@ import torch
 
 sys.path += [str(Path(__file__).resolve().parents[2]), str(Path(__file__).parent), str(Path(__file__).resolve().parents[1])]
 from boundary_loop import Search  # noqa: E402
-from steering import ConvexMix  # noqa: E402
+from steering import ConvexMix, to_8bit  # noqa: E402
 
 STEPS = 50
 
@@ -106,7 +106,7 @@ class Driving:
             v = self.pipe.unet(both, t, encoder_hidden_states=e, down_block_additional_residuals=down, mid_block_additional_residual=mid, return_dict=False)[0]
             null, cond = v.chunk(2)
             x = self.scheduler.step(null + self.guidance * (cond - null), t, x, return_dict=False)[0]
-        return torch.cat([(self.pipe.vae.decode(c / self.pipe.vae.config.scaling_factor, return_dict=False)[0].float() * 0.5 + 0.5).clamp(0, 1) for c in x.split(4)])
+        return torch.cat([to_8bit(self.pipe.vae.decode(c / self.pipe.vae.config.scaling_factor, return_dict=False)[0].float() * 0.5 + 0.5) for c in x.split(4)])
 
     @torch.no_grad()
     def sut(self, x):
@@ -195,7 +195,7 @@ class CelebA:
                 v = self.unet(x, t, return_dict=False)[0]
             x = self.scheduler.step(v.float(), t, x, eta=0.0, return_dict=False)[0]
         self.change = None
-        return torch.cat([(self.vae.decode(c, return_dict=False)[0] * 0.5 + 0.5).clamp(0, 1) for c in x.split(8)])
+        return torch.cat([to_8bit(self.vae.decode(c, return_dict=False)[0] * 0.5 + 0.5) for c in x.split(8)])
 
     @torch.no_grad()
     def sut(self, x):

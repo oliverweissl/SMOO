@@ -4,6 +4,11 @@ import torch
 from torch import Tensor, nn
 
 
+def to_8bit(x: Tensor) -> Tensor:
+    """The image as a PNG stores it (rounding of torchvision's save_image), so the SUT sees exactly the image that is saved and evaluated."""
+    return (x.clamp(0, 1) * 255 + 0.5).floor() / 255
+
+
 class Sampler:
     """The deterministic SiT sampler (same time grid as the seed) with optional changes at noise, class or block outputs."""
 
