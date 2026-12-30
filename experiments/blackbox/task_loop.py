@@ -152,8 +152,9 @@ class Driving:
 
 class CelebA:
     # Eyeglasses, Smiling and Bangs are the attributes GIFTbench supports.
-    CLASSES = {1: "Arched_Eyebrows", 5: "Bangs", 6: "Big_Lips", 7: "Big_Nose", 13: "Chubby", 15: "Eyeglasses", 16: "Goatee", 18: "Heavy_Makeup", 20: "Male",
-               31: "Smiling"}
+    CLASSES = {1: "Arched_Eyebrows", 6: "Big_Lips", 7: "Big_Nose", 13: "Chubby", 15: "Eyeglasses", 16: "Goatee", 18: "Heavy_Makeup", 20: "Male", 31: "Smiling",
+               5: "Bangs"}
+    BIN = 5  # Directions are averaged over this many consecutive steps.
 
     def __init__(self, device, batch, args):
         from diffusers import DDIMScheduler
@@ -161,7 +162,7 @@ class CelebA:
         from models.predictors.load import load_celeba_classifier
         from src.manipulator.diffusion_manipulator._load_models import load_ldm_celebhq
 
-        self.device, self.batch, self.same = device, batch, args.same
+        self.device, self.batch, self.same, self.gamma, self.own = device, batch, args.same, args.gamma, args.own
         self.unet, self.vae, scheduler = load_ldm_celebhq(device)
         self.scheduler = DDIMScheduler.from_config(scheduler.config)
         self.scheduler.set_timesteps(STEPS, device=device)
@@ -176,6 +177,45 @@ class CelebA:
             cache.parent.mkdir(parents=True, exist_ok=True)
             torch.save(torch.cat([self.sut(self.sample(x)) for x in self.noise.split(16)]).cpu(), cache)
         self.bank_logits = torch.load(cache, weights_only=True).to(device)
+        if self.gamma:
+            self.build_directions(cache.with_name(f"directions_{args.bank}_{args.level}{'_own' if args.own else ''}.pt"))
+
+    def choose_attributes(self, label, value):
+        """The eight other attributes that move the logit of the tested one most toward its other value, among the faces that all have the tested value.
+        The tested attribute is thus constant in every direction. Attributes that nearly coincide with it (|r| > 0.5) are left out."""
+        p = (self.bank_logits > 0).float()
+        r, found = torch.corrcoef(p.T)[label].nan_to_num(1.0), []
+        for group in ((p[:, label] == value), torch.ones(len(p), dtype=torch.bool, device=p.device)):  # All faces only if too few have the tested value.
+            for a in range(40):
+                has, not_ = group & (p[:, a] == 1), group & (p[:, a] == 0)
+                if a == label or r[a].abs() > 0.5 or min(has.sum(), not_.sum()) < 16 or a in [f[1] for f in found]:
+                    continue
+                effect = (self.bank_logits[has, label].mean() - self.bank_logits[not_, label].mean()).item() * (-1 if value else 1)
+                weight = has / has.sum() - not_ / not_.sum()
+                found.append((abs(effect), a, weight if effect > 0 else -weight, "+" if effect > 0 else "-"))
+            if len(found) >= 8:
+                break
+        found = sorted(found, key=lambda f: -f[0])
+        if self.own:  # The direction of the tested attribute itself, toward its other value, and the seven others with the largest effect.
+            other, same = p[:, label] != value, p[:, label] == value
+            found.insert(0, (0.0, label, other / other.sum() - same / same.sum(), "-" if value else "+"))
+        return found[:8]
+
+    def build_directions(self, file):
+        """Mean difference of the features between faces with and without an attribute, for every tested attribute and value. One pass over the bank."""
+        self.chosen = {(c, v): self.choose_attributes(c, v) for c in self.CLASSES for v in (0, 1)}
+        self.index = {k: i for i, k in enumerate(self.chosen)}
+        if not file.exists():
+            weights, total = torch.stack([f[2] for k in self.chosen for f in self.chosen[k]]).float(), {}
+            for idx in torch.arange(len(self.noise), device=self.device).split(16):
+
+                def add(key, h, w=weights[:, idx] / self.BIN):
+                    total[self.step // self.BIN, key] = total.get((self.step // self.BIN, key), 0) + torch.tensordot(w, h.float(), 1)
+                    return h
+
+                self.sample(self.noise[idx], add)
+            torch.save({k: v.half().cpu() for k, v in total.items()}, file)
+        self.directions = torch.load(file, weights_only=True)
 
     def hook(self, j, out):
         """Applies change to every feature map a block passes on (down blocks also return their skip connections)."""
@@ -224,6 +264,11 @@ class CelebA:
         if self.same:  # Faces with the same prediction as the seed: the 32 closest to the decision boundary, and of these the eight most similar ones.
             near = torch.where(opposite > 0, opposite, 1e3).argsort()[:32]
             order = near[distance[near].argsort()[:8]]
+        if self.gamma:
+            k = (label, int(y[label] > 0))
+            i = 8 * self.index[k]
+            self.concepts, self.donors = [f[3] + str(f[1]) for f in self.chosen[k]], {n: v[i : i + 8].to(self.device) for n, v in self.directions.items()}
+            return image, y, 1
         self.concepts, self.donors = order.tolist(), {}
 
         def keep(key, h):
@@ -236,6 +281,9 @@ class CelebA:
     def render(self, weights, n, start):
         def change(key, h):
             w = weights(self.step).to(h)
+            if self.gamma:  # The length of the features stays that of the seed.
+                moved = h + self.gamma * torch.einsum("nc,cdhw->ndhw", w, self.donors[self.step // self.BIN, key].to(h))
+                return moved * (h.flatten(1).norm(dim=1) / moved.flatten(1).norm(dim=1))[:, None, None, None]
             donors = self.donors[self.step, key].to(h)
             mixed = h * (1 - w.sum(1))[:, None, None, None] + torch.einsum("nc,cdhw->ndhw", w, donors)
             # The mean of two feature maps is shorter than either. Without the length of the mix the image loses contrast.
@@ -312,6 +360,8 @@ if __name__ == "__main__":
     p.add_argument("--level", type=int, default=0, help="CelebA: also mix the features of this many of the deepest down blocks.")
     p.add_argument("--bank", type=int, default=1024, help="CelebA: number of generated faces the mixed features are chosen from.")
     p.add_argument("--same", action="store_true", help="CelebA: mix faces with the same predicted value, so that the attribute itself is not mixed in.")
+    p.add_argument("--gamma", type=float, default=0, help="CelebA: steer with attribute directions, a share of 1 adds this multiple of the mean difference.")
+    p.add_argument("--own", action="store_true", help="CelebA: one of the eight directions is that of the tested attribute.")
     p.add_argument("--budget", type=int, default=100)
     p.add_argument("--grid", type=int, default=0, help="Only store image grids: 1 from the second phase on, 2 from the first.")
     p.add_argument("--out", default="defaults/hynea/runs/blackbox_tasks_pilot")
