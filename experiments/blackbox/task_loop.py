@@ -153,7 +153,6 @@ class Driving:
 class CelebA:
     CLASSES = {1: "Arched_Eyebrows", 6: "Big_Lips", 7: "Big_Nose", 13: "Chubby", 15: "Eyeglasses", 16: "Goatee", 18: "Heavy_Makeup", 20: "Male", 31: "Smiling",
                35: "Wearing_Hat"}
-    BANK = 128
 
     def __init__(self, device, batch, args):
         from diffusers import DDIMScheduler
@@ -170,8 +169,12 @@ class CelebA:
         for j, block in enumerate(blocks):
             block.register_forward_hook(lambda m, i, o, j=j: self.hook(j, o))
         gen = torch.Generator(device).manual_seed(777)  # The bank uses its own seeds, no test case shares them.
-        self.noise = torch.randn(self.BANK, 3, 64, 64, generator=gen, device=device)
-        self.bank_logits = torch.cat([self.sut(self.sample(x)) for x in self.noise.split(16)])
+        self.noise = torch.randn(args.bank, 3, 64, 64, generator=gen, device=device)
+        cache = Path(args.out) / f"bank_{args.bank}.pt"
+        if not cache.exists():
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            torch.save(torch.cat([self.sut(self.sample(x)) for x in self.noise.split(16)]).cpu(), cache)
+        self.bank_logits = torch.load(cache, weights_only=True).to(device)
 
     def hook(self, j, out):
         """Applies change to every feature map a block passes on (down blocks also return their skip connections)."""
@@ -210,11 +213,13 @@ class CelebA:
         image = self.sample(torch.randn(1, 3, 64, 64, generator=gen, device=self.device), states=self.states)
         y = self.sut(image)[0]
         self.sign = 1 if y[label] > 0 else -1
-        # Of the faces with the opposite prediction, the eight most similar in all other attributes. If there are fewer than eight, those closest to it.
+        # Of the faces with the opposite prediction, the more confident half (at least eight), and of these the eight most similar in all other attributes.
+        # If fewer than eight faces have the opposite prediction, those closest to it fill up.
         other = torch.arange(40, device=self.device) != label
         distance = (self.bank_logits[:, other] - y[other]).norm(dim=1)
         opposite = self.sign * self.bank_logits[:, label]
-        order = torch.where(opposite < 0, distance, 1e3 + opposite).argsort()[:8]
+        clear = opposite.argsort()[: max(8, int((opposite < 0).sum()) // 2)]
+        order = clear[torch.where(opposite < 0, distance, 1e3 + opposite)[clear].argsort()[:8]]
         self.concepts, self.donors = order.tolist(), {}
 
         def keep(key, h):
@@ -289,7 +294,7 @@ def main(args):
             save_image(best["x"], folder / f"taget_{label}.png")
             (folder / "stats.json").write_text(json.dumps({
                 "origin": label, "success": s.best is not None, "budget_used": len(s.z) - 1 + trials, "seed_trials": trials, "runtime": runtime,
-                "lpips": best["lpips"].item(), "z": best["z"].tolist(), "concepts": task.concepts, "curve": history}))
+                "lpips": best["lpips"].item(), "margin": task.gain(label)(best["logits"][None])[0].item(), "z": best["z"].tolist(), "concepts": task.concepts, "curve": history}))
             print(f"case {case} {task.CLASSES[label]} {method}: " + " ".join(f"{h['best_lpips'] or 9:.3f}" for h in history)
                   + f" seeds {trials} {runtime:.0f}s", flush=True)
 
@@ -301,6 +306,7 @@ if __name__ == "__main__":
     p.add_argument("--cases", type=int, nargs="+", default=list(range(10)))
     p.add_argument("--seed_base", type=int, default=2 * 10**6)
     p.add_argument("--level", type=int, default=0, help="CelebA: also mix the features of this many of the deepest down blocks.")
+    p.add_argument("--bank", type=int, default=1024, help="CelebA: number of generated faces the mixed features are chosen from.")
     p.add_argument("--budget", type=int, default=100)
     p.add_argument("--grid", type=int, default=0, help="Only store image grids: 1 from the second phase on, 2 from the first.")
     p.add_argument("--out", default="defaults/hynea/runs/blackbox_tasks_pilot")
