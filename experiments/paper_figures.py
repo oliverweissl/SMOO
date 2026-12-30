@@ -1,8 +1,7 @@
 """
-Draws the result figures of the paper in one visual language. Run: python paper_figures.py [output dir]
-
-RQ4_sweep.json holds the per-case values of the learning-rate sweep. Its FID values were read off the previously
-published figures (vector coordinates), all other values come from the runs and RQ4_anonymized.csv.
+Draws the result figures of the paper in one visual language.
+Run: python paper_figures.py <output dir> <MODUS folder> <Mimicry folder> <GIFTbench folder> <Mimicry CelebA folder>
+The first three folders hold the ImageNet runs with WideResNet.
 """
 import json
 import sys
@@ -13,7 +12,6 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import Rectangle
 from PIL import Image
-from scipy.stats import pearsonr, spearmanr
 
 mpl.use("Agg")
 
@@ -22,9 +20,7 @@ OUT = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "figures"
 
 # One color per method; the same values are defined in the paper's main.tex.
 COLORS = {"hynea": "#1f5fae", "mimicry": "#d9661f", "mrm": "#1b9e82"}
-NAMES = {"hynea": "HyNeA", "mimicry": "Mimicry", "mrm": "GIFTbench"}
-# Measures of our approach get their own colors and markers, since the colors above stand for methods.
-MEASURES = {"Runtime": ("#6a4ce2", "o"), "MS-SSIM": ("#a87900", "s"), "FID": ("#d6457f", "^"), "Human realism": ("#444444", "D")}
+NAMES = {"hynea": "MODUS", "mimicry": "Mimicry", "mrm": "GIFTbench"}
 INK, MUTED, GRID, BOX = "#191919", "#666666", "#e3e3e3", "#ffd400"
 TEXT_WIDTH = 5.48  # inches, acmsmall
 
@@ -38,68 +34,84 @@ mpl.rcParams.update({
     "pdf.fonttype": 42,
 })
 
-# Maximum learning rate of the schedule used in RQ1-RQ3.
-SELECTED = {"ImageNet": 1e-4, "CelebA": 4e-4, "Driving": 4e-3}
+# Final runs of the black-box search, one line per SUT. SUTs that have not finished are left out.
+RUNS = HERE.parent / "defaults/hynea/runs/blackbox_final_v5/any/scan/runs"
+SUTS = {"WideResNet": ("hynea_custom", "#6a4ce2", "o"), "EfficientNetV2": ("hynea_custom_eff", "#a87900", "s"), "ViT": ("hynea_custom_vit", "#d6457f", "^")}
+STARTS = [0, 4, 8, 14]  # First denoising step of every phase.
+CASES = 100
 
 
-def plot_sweep(data):
-    """
-    (a) One panel per task: all measures relative to their maximum, so that they share one y-scale.
-    (b) Inverted FID and human realism on ImageNet, both scaled to their range, to show how far they agree.
-    """
-    height = 1.85
-    fig = plt.figure(figsize=(TEXT_WIDTH, height))
-    axes = fig.add_gridspec(1, 3, left=0.075, right=0.715, top=0.735, bottom=0.185, wspace=0.12).subplots(sharey=True)
-    corr_ax = fig.add_axes([0.8, 0.185, 0.195, 0.55])
-
-    def line(ax, x, y, measure, spread=None):
-        color, marker = MEASURES[measure]
-        if spread is not None:
-            ax.fill_between(x, *spread, color=color, alpha=0.13, lw=0)
-        ax.plot(x, y, marker=marker, color=color, lw=1.3, ms=3.4, mec="white", mew=0.4, label=measure)
-
-    def style(ax, task):
-        ax.axvspan(SELECTED[task] / 1.7, SELECTED[task] * 1.7, color="#8a8a8a", alpha=0.22, lw=0, zorder=0)
-        ax.set(xscale="log", title=task, ylim=(-0.03, 1.06), yticks=[0, 0.5, 1])
-        ax.set_xticks([1e-6, 1e-4, 1e-2] if task != "Driving" else [1e-4, 1e-2, 1])
-        ax.minorticks_off()
+def plot_budget():
+    """(a) Visual change of the best failure so far, (b) different wrong classes found so far, (c) start step of the final modulation."""
+    fig, axes = plt.subplots(1, 3, figsize=(TEXT_WIDTH, 1.6), gridspec_kw={"left": 0.07, "right": 0.995, "top": 0.8, "bottom": 0.23, "wspace": 0.32})
+    done = {}
+    for name, (folder, color, marker) in SUTS.items():
+        stats = [json.loads(f.read_text()) for f in sorted((RUNS / folder).glob("*/stats.json"))]
+        if len(stats) == CASES:
+            done[name] = stats, color, marker
+        else:
+            print(f"{name}: only {len(stats)} of {CASES} cases, not drawn.")
+    for k, (name, (stats, color, marker)) in enumerate(done.items()):
+        used = [h["used"] for h in stats[0]["curve"]]
+        lpips = np.array([[np.inf if h["best_lpips"] is None else h["best_lpips"] for h in s["curve"]] for s in stats])
+        low, mid, high = (np.percentile(lpips, q, axis=0, method="nearest") for q in (25, 50, 75))
+        axes[0].fill_between(used, low, high, color=color, alpha=0.13, lw=0)
+        axes[0].plot(used, mid, color=color, marker=marker, lw=1.3, ms=3.4, mec="white", mew=0.4, label=name)
+        axes[1].plot(used, np.mean([[len(h["wrong_classes"]) for h in s["curve"]] for s in stats], axis=0), color=color, marker=marker, lw=1.3, ms=3.4,
+                     mec="white", mew=0.4)
+        first = [next(p for p in range(4) if max(s["z"][8 * p : 8 * p + 8]) > 0) for s in stats]
+        share, width = np.bincount(first, minlength=4) / len(first), 0.75 / len(done)
+        axes[2].bar(np.arange(4) + (k - (len(done) - 1) / 2) * width, share, width * 0.92, color=color)
+        print(name, "median LPIPS", mid.round(3), "start step", dict(zip(STARTS, share)))
+    for ax, title, label in zip(axes, ("(a) Visual change", "(b) Wrong classes found", "(c) Start of the modulation"), ("SUT evaluations",) * 2 + ("Denoising step",)):
+        ax.set_title(title, fontweight="bold")
+        ax.set_xlabel(label)
         ax.grid(axis="x", visible=False)
+        ax.set_ylim(bottom=0)
+    axes[0].set_ylabel("LPIPS to the seed")
+    axes[1].set_ylabel("Classes per test case")
+    axes[2].set_ylabel("Share of test cases")
+    axes[2].set_xticks(range(4), STARTS)
+    for ax in axes[:2]:
+        ax.set_xticks([20, 40, 60, 80, 100])
+    if len(done) > 1:
+        fig.legend(*axes[0].get_legend_handles_labels(), ncol=3, loc="upper center", frameon=False, fontsize=6.5)
+        fig.subplots_adjust(top=0.72)
+    fig.savefig(OUT / "budget.pdf")
 
-    for ax, (task, rows) in zip(axes, data.items()):
-        x = [r["lr_max"] for r in rows]
-        for key, measure in (("runtime", "Runtime"), ("ms_ssim", "MS-SSIM")):
-            mean = np.array([np.mean(r[key]) for r in rows])
-            low, high = (np.array([np.percentile(r[key], p) for r in rows]) for p in (25, 75))
-            line(ax, x, mean / mean.max(), measure, (np.minimum(low, mean) / mean.max(), np.maximum(high, mean) / mean.max()))
-        fid = np.array([r["fid"] for r in rows])
-        line(ax, x, fid / fid.max(), "FID")
-        style(ax, task)
-    axes[0].set_ylabel("Share of maximum")
-    axes[1].set_xlabel("Maximum learning rate")
 
-    rows = data["ImageNet"]
-    x = [r["lr_max"] for r in rows]
-    fid, realism = np.array([r["fid"] for r in rows]), np.array([np.mean(r["realism"]) for r in rows])
-    r, rho = pearsonr(fid, realism), spearmanr(fid, realism)
-    print(f"FID vs. realism: Pearson {r.statistic:.3f} (p={r.pvalue:.2g}), Spearman {rho.statistic:.3f} (p={rho.pvalue:.2g})")
-    line(corr_ax, x, (fid.max() - fid) / np.ptp(fid), "FID")
-    line(corr_ax, x, (realism - realism.min()) / np.ptp(realism), "Human realism")
-    style(corr_ax, "ImageNet")
-    corr_ax.set(ylabel="Scaled to range", xlabel="Maximum learning rate")
-    corr_ax.text(0.04, 0.06, f"Pearson {abs(r.statistic):.2f}\nSpearman {abs(rho.statistic):.2f}", transform=corr_ax.transAxes, fontsize=6.5)
+def pick_examples():
+    """Images and changed prediction per method and row. For runs evaluated by evaluate.py, this is the test case with the median LPIPS among the
+    successful ones, so the choice is not made by hand. The other images of GIFTbench are stored in examples/. Missing entries stay blank."""
+    import torch
 
-    legend = dict(ncol=3, loc="center", frameon=False, fontsize=6.5, handlelength=1.6, columnspacing=1.2, handletextpad=0.4)
-    fig.legend(*axes[0].get_legend_handles_labels(), bbox_to_anchor=(0.395, 0.875), **legend)
-    handles, _ = corr_ax.get_legend_handles_labels()
-    fig.legend(handles, ["FID (inverted)", "Realism"], bbox_to_anchor=(0.88, 0.875), **{**legend, "columnspacing": 0.7})
-    for x, label in ((0.395, "(a) Trade-off per task"), (0.88, "(b) FID vs. humans")):
-        fig.text(x, 0.965, label, ha="center", va="center", fontsize=7.5, fontweight="bold")
-    fig.savefig(OUT / "sweep_tradeoff.pdf")
+    sys.path += [str(HERE), str(HERE.parent)]
+    from evaluate import read
+    from models.predictors.load import load_imagenet_classifier
+    from torchvision.models import Wide_ResNet50_2_Weights
+
+    names, sut, picked = Wide_ResNet50_2_Weights.IMAGENET1K_V2.meta["categories"], load_imagenet_classifier("default").eval(), {}
+    modus, mimicry, gift, mimicry_celeba = sys.argv[2:6]
+    for row, label, file, folders in (("imagenet_teddybear", 850, "imagenet_default", {"hynea": modus, "mimicry": mimicry, "mrm": gift}),
+                                      ("celeba_smiling", 31, "celeba_default", {"mimicry": mimicry_celeba})):
+        report = json.loads((HERE.parent / f"defaults/hynea/runs/evaluation/{file}.json").read_text())
+        for m, folder in folders.items():
+            cases, v = read(Path(folder)), report[NAMES[m]]
+            assert len(cases) == len(v["flip"])
+            hits = sorted((v["lpips"][i], i) for i, c in enumerate(cases) if c.label == label and v["flip"][i])
+            c, predicted = cases[hits[(len(hits) - 1) // 2][1]], None
+            if row.startswith("imagenet"):
+                with torch.no_grad():
+                    predicted = names[sut(c.result[None])[0].argmax().item()]
+            picked[m, row] = [x.permute(1, 2, 0).numpy() for x in (c.seed, c.result)], predicted
+    for row in ("celeba_smiling", "driving_car", "driving_trafficlight"):
+        picked["mrm", row] = [Image.open(HERE / f"examples/{row}_mrm_{kind}.jpg") for kind in ("seed", "result")], None
+    return picked
 
 
 def plot_examples():
     """Seed/result pairs of all methods. Left: ImageNet and CelebA, right: two objects for Driving."""
-    boxes = json.loads((HERE / "examples/driving_boxes.json").read_text())
+    picked, boxes = pick_examples(), json.loads((HERE / "examples/driving_boxes.json").read_text())
     blocks = [(["hynea", "mimicry", "mrm"], [("imagenet_teddybear", "ImageNet", "Teddy bear"), ("celeba_smiling", "CelebA", "Smiling")]),
               (["hynea", "mrm"], [("driving_car", "Driving", "Car"), ("driving_trafficlight", "Driving", "Traffic light")])]
     s, gap, group_gap, label, head = 0.457, 0.025, 0.06, 0.225, 0.3
@@ -123,11 +135,18 @@ def plot_examples():
                 text(left + s / 2, height - 0.23, kind.capitalize(), fontsize=6.5, color=MUTED)
                 for r, (key, _, _) in enumerate(rows):
                     ax = fig.add_axes([left / TEXT_WIDTH, (height - head - r * (s + gap) - s) / height, s / TEXT_WIDTH, s / height])
-                    image = f"{key}_{m}_{kind}"
-                    ax.imshow(Image.open(HERE / f"examples/{image}.jpg"), aspect="auto")
+                    if (m, key) not in picked:  # Not measured yet.
+                        ax.set(xticks=[], yticks=[])
+                        ax.spines[:].set(visible=True, color="#bbbbbb", linestyle=(0, (3, 3)))
+                        continue
+                    images, predicted = picked[m, key]
+                    ax.imshow(images[c], aspect="auto")
                     ax.axis("off")
-                    for bx, by, bw, bh, _ in boxes.get(image, {}).get("boxes", []):
+                    for bx, by, bw, bh, _ in boxes.get(f"{key}_{m}_{kind}", {}).get("boxes", []):
                         ax.add_patch(Rectangle((bx - bw / 2, by - bh / 2), bw, bh, fill=False, ec=BOX, lw=0.9))
+                    if kind == "result" and predicted:
+                        ax.text(0.5, 0.03, predicted, transform=ax.transAxes, ha="center", va="bottom", fontsize=4.2, color="white",
+                                bbox={"facecolor": "black", "alpha": 0.6, "lw": 0, "pad": 0.8})
             x += width + group_gap
     assert x - group_gap <= TEXT_WIDTH, x
     fig.savefig(OUT / "examples.pdf", dpi=600)
@@ -135,6 +154,5 @@ def plot_examples():
 
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
-    sweep = json.loads((HERE / "RQ4_sweep.json").read_text())
-    plot_sweep(sweep)
+    plot_budget()
     plot_examples()

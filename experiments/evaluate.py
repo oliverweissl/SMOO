@@ -39,6 +39,7 @@ class Case:
     result: Tensor
     evaluations: float
     runtime: float
+    first_failure: float  # Evaluations until the first failure. Methods that stop at it have no other value.
 
 
 def read_png(path: Path) -> Tensor:
@@ -51,8 +52,9 @@ def read_smoo(folder: Path) -> list[Case]:
     for file in sorted(folder.glob("*class_*/stats.json")):
         stats, d = json.loads(file.read_text()), file.parent
         (seed,), (result,) = d.glob("origin_*.png"), [*d.glob("best_*.png"), *d.glob("taget_*.png")]
-        cases.append(Case(int(re.search(r"class_(\d+)", d.name).group(1)), read_png(seed), read_png(result),
-                          sum(stats.get(k, 0) for k in ("budget_used", "w0_trials", "wn_trials")), stats["runtime"]))
+        evaluations = sum(stats.get(k, 0) for k in ("budget_used", "w0_trials", "wn_trials"))
+        first = next((h["used"] + stats["seed_trials"] for h in stats.get("curve", []) if h["best_lpips"] is not None), evaluations)
+        cases.append(Case(int(re.search(r"class_(\d+)", d.name).group(1)), read_png(seed), read_png(result), evaluations, stats["runtime"], first))
     return cases
 
 
@@ -76,12 +78,29 @@ def read_gift(folder: Path) -> list[Case]:
         (seed,) = folder.glob(f"image_{i}_X{label}_*.png")
         cases.append(Case(int(label), center_crop(resize(read_png(seed), published.resize_size, published.interpolation, antialias=True).clamp(0, 1),
                                                  published.crop_size), result,
-                          stats["budget"], stats["runtime_seconds"]))
+                          stats["budget"], stats["runtime_seconds"], stats["budget"]))
     return cases
 
 
 def read(folder: Path) -> list[Case]:
     return read_gift(folder) if (folder / "perturbresult").exists() else read_smoo(folder)
+
+
+def spread(cases: list[Case], device) -> dict[str, np.ndarray]:
+    """Diversity of the results and difference in spread between seeds and results. One value per method, not per test case."""
+    from torchvision.models import resnet50
+    from torchvision.transforms.v2.functional import normalize
+
+    model = resnet50(weights="IMAGENET1K_V1").eval().to(device)
+    model.fc = torch.nn.Identity()
+
+    def variance(images):
+        x = [normalize(center_crop(resize(i, [256], antialias=True).clamp(0, 1), [224, 224]), [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]) for i in images]
+        with torch.no_grad():
+            return torch.cat([model(torch.stack(x[i : i + 32]).to(device)) for i in range(0, len(x), 32)]).var(0)
+
+    before, after = variance([c.seed for c in cases]), variance([c.result for c in cases])
+    return {"diversity": np.array([after.mean().item()]), "trace_difference": np.array([(before - after).abs().sum().item()])}
 
 
 def evaluate(cases: list[Case], task: str, sut, referee, lpips) -> dict[str, np.ndarray]:
@@ -93,7 +112,7 @@ def evaluate(cases: list[Case], task: str, sut, referee, lpips) -> dict[str, np.
         with torch.no_grad():
             before, after = (sut(x[None].to(lpips.device))[0].float().cpu() for x in (c.seed, c.result))
             a, b = (resize(x, [SIZE, SIZE], antialias=True).clamp(0, 1) for x in (c.seed, c.result))
-            row = {"evaluations": c.evaluations, "runtime": c.runtime,
+            row = {"evaluations": c.evaluations, "first_failure": c.first_failure, "runtime": c.runtime,
                    "lpips": lpips(a[None].to(lpips.device) * 2 - 1, b[None].to(lpips.device) * 2 - 1).item(),
                    "ms_ssim": float(np.real(msssim(*((x.permute(1, 2, 0) * 255).round().byte().numpy() for x in (a, b)))))}
             if task == "imagenet":
@@ -109,7 +128,7 @@ def evaluate(cases: list[Case], task: str, sut, referee, lpips) -> dict[str, np.
                 changed = (before > 0) != (after > 0)
                 row |= {"flip": changed[c.label].item(), "others_changed": (changed.sum() - changed[c.label].int()).item() / (len(changed) - 1)}
         rows.append(row)
-    return {k: np.array([r[k] for r in rows], dtype=float) for k in rows[0]}
+    return {k: np.array([r[k] for r in rows], dtype=float) for k in rows[0]} | spread(cases, lpips.device)
 
 
 def main(args):
