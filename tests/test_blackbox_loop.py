@@ -77,3 +77,29 @@ def test_convex_mix_only_allows_real_mixes():
         assert w.min() >= 0 and w.sum(-1).max() <= 1.001
         assert torch.allclose(space.project(z), z, atol=1e-5)
     assert (space.warm(12).view(-1, 3, 5)[..., 1:] == 0).all()
+
+
+@pytest.mark.parametrize("target", [None, 1])
+def test_boundary_scan_finds_the_flip_and_spends_the_budget_there(target):
+    from boundary_loop import Search
+    from steering import ConvexMix
+
+    torch.manual_seed(0)
+    seed = torch.tensor([4.0, 2.0, 1.5, 1.0, 0.5, 0.0])
+    space = ConvexMix(None, torch.zeros(1, 6), torch.eye(6)[1:], (0, 4, 8))
+    effect = torch.tensor([3.0, 2.0, 0.5])  # Early phases change more.
+
+    def probe(z):  # The share of a class raises its logit and lowers that of the origin.
+        w = (z.view(-1, 3, 5) * effect[:, None]).sum(1)
+        return z, seed + torch.cat([-w.sum(1, keepdim=True), w], 1), z.norm(dim=1)
+
+    s = Search(probe, space, seed, target, torch.Generator().manual_seed(0))
+    for _ in range(6):
+        s.scan(20)
+    assert len(s.z) == 121 and s.best is not None and s.gain(s.best["logits"][None]) > 0
+    # Class 1 needs w = 1, from phase 0 that is a share of 1 / 5.5.
+    assert s.best["lpips"] < 1.1 * (1 / 5.5) * 3**0.5
+    for method in ("projector", "random", "evolution"):
+        c = s.copy()
+        c.combine(20, method)
+        assert len(c.z) == 141 and len(s.z) == 121 and c.best["lpips"] <= s.best["lpips"]
