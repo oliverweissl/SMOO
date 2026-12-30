@@ -16,7 +16,8 @@ SETTINGS = [("imagenet_default", "imagenet", "WRN"), ("imagenet_eff", "imagenet"
             ("celeba_default", "celeba", "RN50"), ("driving_default", "yolo", "YOLOv8")]
 ROWS = {"MODUS": r"\hl\toolrow", "Mimicry": r"\mimicryrow", "GIFTbench": r"\mrmrow"}
 # Generator cost per image in TFLOPs (RQ2_Flops.ipynb). The one of MODUS depends on the start steps and is not measured yet.
-TFLOPS = {("Mimicry", "imagenet"): 401 / 268, ("Mimicry", "celeba"): 55 / 744, ("GIFTbench", "imagenet"): 7387 / 700}
+TFLOPS = {("Mimicry", "imagenet"): 401 / 268, ("Mimicry", "celeba"): 55 / 744, ("GIFTbench", "imagenet"): 7387 / 700, ("GIFTbench", "celeba"): 18963 / 1796,
+          ("GIFTbench", "yolo"): 13486 / 232}
 # Measure, better direction, decimals, show the standard deviation, tasks it exists for.
 EFFECT = [("flip", 1, 2, False, "imagenet celeba yolo"), ("valid_flip", 1, 2, False, "imagenet"), ("object_flip", 1, 2, False, "imagenet"),
           ("escape", -1, 2, False, "imagenet celeba"), ("ms_ssim", 1, 3, True, "imagenet celeba yolo"), ("lpips", -1, 3, True, "imagenet celeba yolo"),

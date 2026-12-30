@@ -82,8 +82,42 @@ def read_gift(folder: Path) -> list[Case]:
     return cases
 
 
+def read_gift_png(folder: Path) -> list[Case]:
+    """GIFTbench on CelebA and Driving: stored images are in [0, 1] and not cropped."""
+    cases, celeba = [], (folder / "perturb-result").exists()
+    for file in sorted((folder if celeba else folder / "perturbresult").glob("results_*.json")):
+        stats = json.loads(file.read_text())
+        i, label = re.search(r"results_(\d+)_(\d+)", file.name).groups()
+        if celeba:  # Results are counted per attribute, images over all attributes.
+            i = sorted(int(p.name.split("_")[1]) for p in folder.glob(f"image_*_X{label}_*.png"))[int(i)]
+        pattern = f"perturb-result/image_{i}_iteration*_X{label}_*.png" if celeba else f"generated_images/image_{i}_iteration*_X{label}_*.npy"
+        result = max(folder.glob(pattern), key=lambda p: p.stat().st_mtime)
+        assert not celeba or f"_iteration{stats['generations_completed']}_" in result.name, f"{file} does not belong to {result}."
+        (seed,) = folder.glob(f"image_{i}_X{label}_*.png")
+        cases.append(Case(int(label), read_png(seed), read_png(result) if celeba else torch.from_numpy(np.load(result)).float().clamp(0, 1),
+                          stats["budget"], stats["runtime_seconds"], stats["budget"]))
+    return cases
+
+
 def read(folder: Path) -> list[Case]:
+    if (folder / "perturb-result").exists() or "yolo_sd" in str(folder):
+        return read_gift_png(folder)
     return read_gift(folder) if (folder / "perturbresult").exists() else read_smoo(folder)
+
+
+class Detector(torch.nn.Module):
+    """YOLOv8. Returns the classes of the five most confident candidates."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        from ultralytics import YOLO
+
+        self.model = YOLO("yolov8n.pt").model
+
+    def forward(self, x: Tensor) -> Tensor:
+        confidence = self.model(x)[0][:, 4:84]
+        top = confidence.max(1).values.topk(5).indices
+        return confidence.gather(2, top[:, None].expand(-1, 80, -1)).argmax(1)
 
 
 def spread(cases: list[Case], device) -> dict[str, np.ndarray]:
@@ -124,6 +158,9 @@ def evaluate(cases: list[Case], task: str, sut, referee, lpips) -> dict[str, np.
                     row[name] = seen == c.label
                 row["valid_flip"] = row["flip"] and row["referee_result"]
                 row["object_flip"] = row["flip"] and seen in group(c.label)  # seen: class of the result according to the referee.
+            elif task == "driving":  # The object was among the five most confident candidates and is no longer.
+                row["seed_correct"] = (before == c.label).any().item()
+                row["flip"] = row["seed_correct"] and not (after == c.label).any().item()
             else:
                 changed = (before > 0) != (after > 0)
                 row |= {"flip": changed[c.label].item(), "others_changed": (changed.sum() - changed[c.label].int()).item() / (len(changed) - 1)}
@@ -140,7 +177,7 @@ def main(args):
     metric = lpips_package.LPIPS(net="vgg", verbose=False).eval().to(device)
     metric.device = device
     imagenet = args.task == "imagenet"
-    sut = (load_imagenet_classifier(args.sut) if imagenet else load_celeba_classifier()).eval().to(device)
+    sut = (load_imagenet_classifier(args.sut) if imagenet else load_celeba_classifier() if args.task == "celeba" else Detector()).eval().to(device)
     # An independent classifier says whether the original class is still visible. It is no replacement for humans.
     referee = load_imagenet_classifier("eff" if args.sut == "vit" else "vit").eval().to(device) if imagenet else None
     report = {}
@@ -158,7 +195,7 @@ def main(args):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("methods", nargs="+", help="<name>=<folder with the test cases>")
-    p.add_argument("--task", choices=["imagenet", "celeba"], default="imagenet")
+    p.add_argument("--task", choices=["imagenet", "celeba", "driving"], default="imagenet")
     p.add_argument("--sut", choices=["default", "eff", "vit"], default="default")
     p.add_argument("--device", default="cuda:1")
     p.add_argument("--out", help="File for the values per test case")
