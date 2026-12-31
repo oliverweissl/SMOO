@@ -81,35 +81,35 @@ def plot_budget():
 
 
 def plot_depth():
-    """Block selection on the pilot seeds, one panel per task: failures found (left axis) and visual change (right axis) for one to four groups of modulated
-    blocks, and two pilot seeds with the test case found with each number of groups. Driving stays blank until its generator is settled."""
-    runs = HERE.parent / "defaults/hynea/runs"
-    tasks = [("ImageNet (SiT)", [runs / f"blackbox_block_pilot/0_{b}" for b in (6, 13, 20, 27)], ["7", "14", "21", "28"], {"Shark": 3, "Bear": 8}),
-             ("CelebA (U-Net)", [runs / f"blackbox_group_pilot/groups_{g}" for g in ("1", "0_1", "0_1_2", "0_1_2_3")], ["1", "2", "3", "4"], {"Bangs": 9, "Smiling": 8}),
-             ("Driving (U-Net)", [], [], {})]
+    """Where the generators can be modulated: one group of blocks at a time, every concept once at full share, no search. One panel per task with the share of
+    pilot seeds whose prediction changes (left axis) and the mean visual change (right axis), and two pilot seeds. Driving stays blank until its generator is settled."""
+    data = HERE.parent / "defaults/hynea/runs/block_groups"
+    tasks = [("ImageNet (SiT)", "imagenet", ["0-6", "7-13", "14-20", "21-27"], ["1–7", "8–14", "15–21", "22–28"], ("Shark", "Bear")),
+             ("CelebA (U-Net)", "celeba", ["down-3", "down-2", "down-1", "bottleneck"], ["D1", "D2", "D3", "M"], ("Bangs", "Smiling")),
+             ("Driving (U-Net)", None, [], [], ())]
     total, width, color, x = 2.15, 0.215, COLORS["hynea"], [0, 1, 2, 3]
     fig = plt.figure(figsize=(TEXT_WIDTH, total))
-    for t, (title, folders, ticks, examples) in enumerate(tasks):
+    for t, (title, file, groups, ticks, examples) in enumerate(tasks):
         left = 0.07 + t * 0.313
         fig.text(left + width / 2, 0.965, f"({'abc'[t]}) {title}", ha="center", va="center", fontsize=7.5, fontweight="bold")
         ax = fig.add_axes([left, 0.55, width, 0.36])
         right = ax.twinx()
-        results = [{int(f.parent.name.split("_")[-1]): f.parent for f in d.glob("scan/runs/*/*/stats.json")} for d in folders]
-        stats = [{k: json.loads((d / "stats.json").read_text()) for k, d in r.items()} for r in results]
-        assert all(len(s) == 20 for s in stats), [len(s) for s in stats]
-        if stats:
-            success, lpips = [np.mean([v["success"] for v in s.values()]) for s in stats], [np.mean([v["lpips"] for v in s.values() if v["success"]]) for s in stats]
-            print("Blocks:", title, ticks, "success", np.round(success, 3), "LPIPS", np.round(lpips, 3))
-            ax.plot(x, success, color=color, marker="o", lw=1.4, ms=4.2, mec="white", mew=0.5, clip_on=False, zorder=3)
+        if file:
+            rows = [r for r in json.loads((data / f"{file}.json").read_text()) if r.get("start", 0) == 0]
+            parts = [[r for r in rows if r["blocks"] == g] for g in groups]
+            assert all(len(p) == 160 for p in parts), [len(p) for p in parts]  # 20 seeds, eight concepts.
+            changed, lpips = [len({r["case"] for r in p if r["flip"]}) / 20 for p in parts], [np.mean([r["lpips"] for r in p]) for p in parts]
+            print("Groups of blocks:", title, groups, "seeds changed", changed, "LPIPS", np.round(lpips, 3))
+            ax.plot(x, changed, color=color, marker="o", lw=1.4, ms=4.2, mec="white", mew=0.5, clip_on=False, zorder=3)
             right.plot(x, lpips, color=MUTED, marker="s", lw=1.4, ms=3.8, mec="white", mew=0.5, ls=(0, (4, 1.5)))
         else:
             ax.text(0.5, 0.5, "pending", transform=ax.transAxes, ha="center", va="center", fontsize=7, color=MUTED)
         ax.set(xlim=(-0.25, 3.25), ylim=(0, 1.05), yticks=[0, 0.5, 1], xlabel="Modulated blocks")
         ax.xaxis.labelpad = 1.5
         ax.set_xticks(x, ticks or [""] * 4)
-        right.set(ylim=(0, 0.315), yticks=[0, 0.15, 0.3])
+        right.set(ylim=(0, 0.525), yticks=[0, 0.25, 0.5])
         if t == 0:
-            ax.set_ylabel("Failures found (solid)", color=color)
+            ax.set_ylabel("Seeds changed (solid)", color=color)
         if t == 2:
             right.set_ylabel("LPIPS (dashed)", color=MUTED)
         right.spines["right"].set_visible(True)
@@ -119,14 +119,12 @@ def plot_depth():
         right.tick_params(axis="y", colors=MUTED)
         size = (width + 0.03) / 5
         height = size * TEXT_WIDTH / total
-        for r, (name, case) in enumerate(examples.items()):
+        for r, name in enumerate(examples):
             bottom = 0.34 - height - r * (height + 0.012)
             fig.text(left - 0.022, bottom + height / 2, name, rotation=90, ha="center", va="center", fontsize=5.5, color=MUTED)
-            for c in range(5):
-                folder = results[max(c - 1, 0)][case]
-                (file,) = folder.glob("origin_*.png") if c == 0 else [*folder.glob("best_*.png"), *folder.glob("taget_*.png")]
+            for c, kind in enumerate(("seed", *x)):
                 image = fig.add_axes([left - 0.013 + c * size, bottom, size * 0.97, height * 0.97])
-                image.imshow(Image.open(file), aspect="auto")
+                image.imshow(Image.open(data / f"{name}_{kind}.png"), aspect="auto")
                 image.axis("off")
                 if r == 0:
                     fig.text(left - 0.013 + (c + 0.5) * size, 0.365, "Seed" if c == 0 else ticks[c - 1], ha="center", va="center", fontsize=6, color=MUTED)

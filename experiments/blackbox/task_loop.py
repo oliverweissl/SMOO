@@ -169,6 +169,7 @@ class CelebA:
         self.scheduler = DDIMScheduler.from_config(scheduler.config)
         self.scheduler.set_timesteps(STEPS, device=device)
         self.model, self.change = load_celeba_classifier().eval().to(device), None
+        self.fixed = getattr(args, "fixed", None)
         self.groups = getattr(args, "groups", None)  # Only the hooks with these numbers steer, None: all. With level 3: 0 to 2 are the down blocks from -3 to -1, 3 is the bottleneck.
         blocks = [*self.unet.down_blocks[-args.level :], self.unet.mid_block] if args.level else [self.unet.mid_block]
         for j, block in enumerate(blocks):
@@ -271,6 +272,13 @@ class CelebA:
             k = (label, int(y[label] > 0))
             i = 8 * self.index[k]
             self.concepts, self.donors = [f[3] + str(f[1]) for f in self.chosen[k]], {n: v[i : i + 8].to(self.device) for n, v in self.directions.items()}
+            if self.fixed:  # The tested attribute must not be what changes: its direction is no concept, and with "clean" the others do not contain any of it.
+                self.concepts = self.concepts[1:]
+                for n, v in self.donors.items():
+                    own, others = v[0].flatten().float(), v[1:].flatten(1).float()
+                    if self.fixed == "clean":
+                        others = others - (others @ own / own.dot(own).clamp_min(1e-12))[:, None] * own
+                    self.donors[n] = others.view_as(v[1:]).half()
             return image, y, 1
         self.concepts, self.donors = order.tolist(), {}
 
@@ -316,7 +324,7 @@ def main(args):
             print(f"No valid seed for {label}.", flush=True)
             continue
         image, y, trials = found
-        space = Mix(task.render, 8, device)
+        space = Mix(task.render, len(task.concepts), device, tuple(args.phases))
 
         @torch.no_grad()
         def probe(z):
@@ -339,6 +347,7 @@ def main(args):
                 continue
             start = time()
             s = TaskSearch(probe, space, y, None, torch.Generator(device).manual_seed(case), 20, gain=task.gain(label))
+            s.dump = [] if args.dump else None
             while len(s.z) <= args.budget:
                 n = min(20, args.budget + 1 - len(s.z))
                 s.run(space.sample(n, s.gen)) if method == "search" else s.scan(n, blind=method == "blindscan")
@@ -346,6 +355,8 @@ def main(args):
             best = s.best or {"z": s.z[0], "x": image[0], "logits": y, "lpips": torch.zeros(())}
             folder.mkdir(parents=True, exist_ok=True)
             save_image(image, folder / f"origin_{label}.png")
+            if args.dump:
+                torch.save({"seed": (image[0] * 255).round().byte().cpu(), "label": label, "value": y[label].item() > 0, "failures": s.dump}, folder / "failures.pt")
             save_image(best["x"], folder / f"taget_{label}.png")
             (folder / "stats.json").write_text(json.dumps({
                 "origin": label, "success": s.best is not None, "budget_used": len(s.z) - 1 + trials, "seed_trials": trials, "runtime": runtime,
@@ -366,7 +377,10 @@ if __name__ == "__main__":
     p.add_argument("--same", action="store_true", help="CelebA: mix faces with the same predicted value, so that the attribute itself is not mixed in.")
     p.add_argument("--gamma", type=float, default=0, help="CelebA: steer with attribute directions, a share of 1 adds this multiple of the mean difference.")
     p.add_argument("--own", action="store_true", help="CelebA: one of the eight directions is that of the tested attribute.")
+    p.add_argument("--fixed", choices=["drop", "clean"], help="CelebA, with --own: leave out the direction of the tested attribute, or also remove its part from the others.")
     p.add_argument("--budget", type=int, default=100)
+    p.add_argument("--phases", type=int, nargs=4, default=[0, 4, 8, 14], help="Denoising steps from which a modulation can start.")
+    p.add_argument("--dump", action="store_true", help="Store every failure of the search in failures.pt.")
     p.add_argument("--grid", type=int, default=0, help="Only store image grids: 1 from the second phase on, 2 from the first.")
     p.add_argument("--out", default="defaults/hynea/runs/blackbox_tasks_pilot")
     main(p.parse_args())

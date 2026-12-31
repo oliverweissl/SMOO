@@ -218,18 +218,19 @@ class NoiseMix(ConvexMix):
 
 
 @torch.no_grad()
-def class_evidence(model: nn.Module, latents: Tensor, origin: int, other: int, times: tuple[float, ...] = (0.5, 0.6, 0.7, 0.8, 0.9), noises: int = 2) -> Tensor:
+def class_evidence(model: nn.Module, latents: Tensor, origin: int, other: int | Tensor, times: tuple[float, ...] = (0.5, 0.6, 0.7, 0.8, 0.9), noises: int = 2) -> Tensor:
     """How much better the generator denoises clean latents under the original class than under the other one, per image.
 
-    Positive: the generator still sees the original class. Uses no classifier and no SUT. The noise is the same for all images.
+    other may be one class per image. Positive: the generator still sees the original class. Uses no classifier and no SUT. The noise is the same for all images.
     """
     g, table = torch.Generator(latents.device).manual_seed(0), model.y_embedder.embedding_table.weight
     n, x0, total = len(latents), latents.float(), 0.0
+    pair = table[torch.cat([torch.full((n,), origin, device=latents.device), torch.as_tensor(other, device=latents.device).expand(n)])]
     for _ in range(noises):
         eps = torch.randn(1, *latents.shape[1:], generator=g, device=latents.device)
         for t in times:
             xt = (1 - t) * x0 + t * eps
-            c = model.t_embedder(torch.full((2 * n,), t, device=latents.device)) + table[[origin, other]].repeat_interleave(n, 0)
+            c = model.t_embedder(torch.full((2 * n,), t, device=latents.device)) + pair
             h = model.x_embedder(torch.cat([xt, xt])) + model.pos_embed
             for block in model.blocks:
                 h = block(h, c)

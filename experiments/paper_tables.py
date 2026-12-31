@@ -15,7 +15,8 @@ RESULTS, PAPER = Path(sys.argv[1]), Path(sys.argv[2])
 SETTINGS = [("imagenet_default", "imagenet", "WRN"), ("imagenet_eff", "imagenet", "EN2"), ("imagenet_vit", "imagenet", "ViT"),
             ("celeba_default", "celeba", "RN50"), ("driving_default", "yolo", "YOLOv8")]
 ROWS = {"MODUS": r"\hl\toolrow", "Mimicry": r"\mimicryrow", "GIFTbench": r"\mrmrow"}
-# Generator cost per image in TFLOPs (RQ2_Flops.ipynb). The one of MODUS depends on the start steps and is not measured yet.
+# Generator cost per image in TFLOPs (RQ2_Flops.ipynb). The one of MODUS depends on the start steps, so it is counted per test case (modus_tflops.json, written by
+# blackbox/collect_tflops.py from the runs of count_steps.py).
 TFLOPS = {("Mimicry", "imagenet"): 401 / 268, ("Mimicry", "celeba"): 55 / 744, ("GIFTbench", "imagenet"): 7387 / 700, ("GIFTbench", "celeba"): 18963 / 1796,
           ("GIFTbench", "yolo"): 13486 / 232}
 # Measure, better direction, decimals, show the standard deviation, tasks it exists for.
@@ -25,6 +26,7 @@ EFFECT = [("flip", 1, 2, False, "imagenet celeba yolo"), ("label_kept", 1, 2, Fa
 COST = [("evaluations", -1, 0, True, "imagenet celeba yolo"), ("first_failure", -1, 0, True, "imagenet celeba yolo"),
         ("runtime", -1, 1, False, "imagenet celeba yolo"), ("tflops", -1, 0, True, "imagenet celeba yolo")]
 
+MODUS_TFLOPS = json.loads((RESULTS / "modus_tflops.json").read_text()) if (RESULTS / "modus_tflops.json").exists() else {}
 ANSWERS = {k: v for file in sorted(RESULTS.glob("vlm_*.json")) for k, v in json.loads(file.read_text()).items()}
 
 
@@ -85,6 +87,8 @@ def comparison(measures):
             for m, d in data.items():
                 if (m, task) in TFLOPS:
                     d["tflops"] = d["evaluations"] * TFLOPS[m, task]
+                elif m == "MODUS" and name in MODUS_TFLOPS:
+                    d["tflops"] = np.array(MODUS_TFLOPS[name])
             print(f"\n{name}")
             for j, m in enumerate(methods):
                 head = [first if i + j == 0 else "", rf"\multirow{{{len(methods)}}}{{*}}{{{sut}}}" if j == 0 else "", ROWS[m]]

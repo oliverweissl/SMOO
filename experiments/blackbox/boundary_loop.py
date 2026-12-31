@@ -20,13 +20,15 @@ import torch
 
 sys.path += [str(Path(__file__).resolve().parents[2]), str(Path(__file__).parent), str(Path(__file__).resolve().parents[1])]
 from full_loop import lead, rival  # noqa: E402
-from steering import ConvexMix, NoiseMix, Projector, contrast  # noqa: E402
+from steering import ConvexMix, class_evidence, NoiseMix, Projector, contrast  # noqa: E402
 
 
 class Search:
     """Samples, logits and visual changes of one case. probe(z) returns images, logits and visual changes."""
 
-    def __init__(self, probe, space, seed_logits, target, gen, pop=20, top=8, window=100, margin=0.1):
+    def __init__(self, probe, space, seed_logits, target, gen, pop=20, top=8, window=100, margin=0.1, guard=None):
+        self.dump = None
+        self.guard = guard  # guard(indices, predicted classes) says for failures of the last probe whether the image still shows the label. None: not checked.
         self.probe, self.space, self.seed, self.target, self.gen = probe, space, seed_logits, target, gen
         self.pop, self.top, self.window, self.margin = pop, top, window, margin
         self.origin, self.device = seed_logits.argmax().item(), seed_logits.device
@@ -38,6 +40,7 @@ class Search:
         self.lo, self.lo_gain = torch.zeros(paths, device=self.device), self.gain(seed_logits[None]).expand(paths).clone()
         self.hi, self.hi_gain = torch.full((paths,), torch.inf, device=self.device), torch.full((paths,), torch.inf, device=self.device)
         self.slope = torch.full((paths,), torch.nan, device=self.device)  # LPIPS per share.
+        self.bad = torch.zeros(paths, device=self.device)
 
     def copy(self):
         other = object.__new__(Search)
@@ -59,10 +62,16 @@ class Search:
         x, logits, d = self.probe(z)
         gain = self.gain(logits)
         self.z, self.l, self.d = torch.cat([self.z, z]), torch.cat([self.l, logits]), torch.cat([self.d, d])
-        cost = d.where(gain > 0, torch.inf)
+        self.lost, hit = torch.zeros(len(z), dtype=torch.bool, device=self.device), (gain > 0).nonzero()[:, 0]
+        if self.guard is not None and len(hit):
+            self.lost[hit] = ~self.guard(hit, logits[hit].argmax(1))
+        cost = (d + 10 * self.lost).where(gain > 0, torch.inf)  # A failure that lost the label is only returned if there is no other one.
         i = cost.argmin()
-        if gain[i] > 0 and (self.best is None or d[i] < self.best["lpips"]):
-            self.best = {"z": z[i], "x": x[i], "logits": logits[i], "lpips": d[i]}
+        if gain[i] > 0 and (self.best is None or cost[i] < self.best["cost"]):
+            self.best = {"z": z[i], "x": x[i], "logits": logits[i], "lpips": d[i], "cost": cost[i]}
+        if self.dump is not None:  # Every failure of the search, to study which one should be returned.
+            self.dump += [{"x": (x[n] * 255).round().byte().cpu(), "lpips": d[n].item(), "gain": gain[n].item(), "z": z[n].cpu(), "round": len(self.history)}
+                          for n in hit.tolist()]
         failures = self.l[1:][self.gain(self.l[1:]) > 0].argmax(1).unique().tolist()
         self.history.append({"used": len(self.z) - 1, "hits": int((gain > 0).sum()), "best_lpips": self.best["lpips"].item() if self.best else None,
                              "wrong_classes": failures, "x": self.best["x"].cpu() if self.best else None})
@@ -91,8 +100,9 @@ class Search:
             else:
                 i, share = self.promising(n)
         gain, d = self.run(self.path(i, share))
-        for j, s, g, c in zip(i.tolist(), share.tolist(), gain, d):
+        for j, s, g, c, lost in zip(i.tolist(), share.tolist(), gain, d, self.lost.tolist()):
             self.slope[j] = c / s
+            self.bad[j] = lost if g > 0 else self.bad[j]
             if g > 0 and s < self.hi[j]:
                 self.hi[j], self.hi_gain[j] = s, g
             elif g <= 0 and s > self.lo[j]:
@@ -105,7 +115,7 @@ class Search:
         rate = ((self.lo_gain - start) / self.lo.clamp_min(1e-6)).clamp_min(1e-3)  # Without a failure yet: extend the line from the seed.
         beyond = torch.minimum(self.lo - self.lo_gain / rate * 1.1, (self.lo + 1) / 2 + 0.25).clamp(max=1).maximum(self.lo + 0.05).clamp(max=1)
         share = torch.where(self.hi.isinf(), beyond, inside)
-        expected = (share * self.slope).where(known, torch.inf)
+        expected = (share * self.slope + 10 * self.bad).where(known, torch.inf)  # Paths that lost the label at their last failure come last.
         order = expected.argsort()[: min(n, int(known.sum()))]
         if len(order) == 0:
             order = torch.randint(len(self.lo), (n,), generator=self.gen, device=self.device)
@@ -154,15 +164,25 @@ def main(args):
         b.sampler.blocks, b.sampler.base = blocks, b.table[origin][None]
         target = pick_target(logits, origin) if args.goal == "target" else None
         others = [c for c in logits.argsort(descending=True).tolist() if c != origin][: args.rivals if target is None else 1]
-        space = ConvexMix(b.sampler, b.table[origin][None], b.table[others])
+        space = ConvexMix(b.sampler, b.table[origin][None], b.table[others], tuple(args.phases))
         if args.space == "noise":
             g = torch.Generator(b.device).manual_seed(5 * 10**7 + case)
             space = NoiseMix(b.sampler, b.table[origin][None], torch.randn(space.k, *states[0].shape[1:], generator=g, device=b.device))
+
+        recent = {}
+
+        @torch.no_grad()
+        def guard(idx, predicted):
+            """The generator itself judges: does it explain the image better with the original class than with the predicted one?"""
+            with b.half:
+                return torch.cat([class_evidence(b.sit.model, recent["latent"][i], origin, predicted[j]) > 0
+                                  for i, j in zip(idx.split(args.batch), torch.arange(len(idx), device=b.device).split(args.batch))])
 
         @torch.no_grad()
         def probe(z):
             with b.half:
                 latent = space(z, states, args.batch)
+            recent["latent"] = latent
             x = torch.cat([b.decode(c) for c in latent.split(args.batch)])
             return x, b.sut(x), b.distance(x, image)
 
@@ -172,15 +192,17 @@ def main(args):
             if (folder / "stats.json").exists():
                 continue
             start, extra = time(), 0.0
-            fresh = lambda: Search(probe, space, logits, target, torch.Generator(b.device).manual_seed(case), args.pop)
+            fresh = lambda: Search(probe, space, logits, target, torch.Generator(b.device).manual_seed(case), args.pop, guard=guard if args.guard else None)
             if method in ("search", "blindscan"):
                 s = fresh()
+                s.dump = [] if args.dump else None
                 while len(s.z) <= args.budget:
                     n = min(args.pop, args.budget + 1 - len(s.z))
                     s.run(space.sample(n, s.gen)) if method == "search" else s.scan(n, blind=True)
             else:
                 if shared is None:  # All variants of step 2 continue from the same scan.
                     shared = fresh()
+                    shared.dump = [] if args.dump else None
                     while len(shared.z) <= args.scan:
                         shared.scan(min(args.pop, args.scan + 1 - len(shared.z)))
                     shared_time = time() - start
@@ -198,6 +220,8 @@ def main(args):
             best = s.best or {"z": s.z[-1], "x": image[0], "logits": logits, "lpips": torch.zeros(())}
             result = best["logits"].argmax().item()
             folder.mkdir(parents=True, exist_ok=True)
+            if args.dump:
+                torch.save({"seed": (image[0] * 255).round().byte().cpu(), "label": origin, "failures": s.dump}, folder / "failures.pt")
             save_image(image, folder / f"origin_{origin}.png")
             save_image(best["x"], folder / f"taget_{result}.png")
             (folder / "stats.json").write_text(json.dumps({
@@ -214,6 +238,9 @@ if __name__ == "__main__":
     p.add_argument("--sut", default="default", choices=["default", "eff", "vit"])
     p.add_argument("--goal", default="any", choices=["any", "target"])
     p.add_argument("--space", default="class", choices=["class", "noise"], help="noise: ablation, the same search on the starting noise.")
+    p.add_argument("--dump", action="store_true", help="Store every failure of the search in failures.pt.")
+    p.add_argument("--phases", type=int, nargs=4, default=[0, 4, 8, 14], help="Denoising steps from which a modulation can start.")
+    p.add_argument("--guard", action="store_true", help="Prefer failures for which the generator still sees the original class.")
     p.add_argument("--blocks", type=int, nargs=2, help="First and last transformer block that receive the mix, the others keep the class of the seed. Default: all.")
     p.add_argument("--methods", nargs="+", default=["projector", "scan", "random", "evolution", "search", "blindscan"])
     p.add_argument("--cases", type=int, nargs="+", default=list(range(10)))
