@@ -153,8 +153,8 @@ class Driving:
 
 
 class CelebA:
-    # Eyeglasses, Smiling and Bangs are the attributes GIFTbench supports.
-    CLASSES = {1: "Arched_Eyebrows", 6: "Big_Lips", 7: "Big_Nose", 13: "Chubby", 15: "Eyeglasses", 16: "Goatee", 18: "Heavy_Makeup", 20: "Male", 31: "Smiling",
+    # Eyeglasses, Smiling and Bangs are the attributes GIFTbench supports. The others can be judged by a vision-language model (vlm_judge.py) and are not too rare.
+    CLASSES = {0: "5_o_Clock_Shadow", 17: "Gray_Hair", 21: "Mouth_Slightly_Open", 13: "Chubby", 15: "Eyeglasses", 16: "Goatee", 18: "Heavy_Makeup", 20: "Male", 31: "Smiling",
                5: "Bangs"}
     BIN = 5  # Directions are averaged over this many consecutive steps.
 
@@ -169,6 +169,7 @@ class CelebA:
         self.scheduler = DDIMScheduler.from_config(scheduler.config)
         self.scheduler.set_timesteps(STEPS, device=device)
         self.model, self.change = load_celeba_classifier().eval().to(device), None
+        self.groups = getattr(args, "groups", None)  # Only the hooks with these numbers steer, None: all. With level 3: 0 to 2 are the down blocks from -3 to -1, 3 is the bottleneck.
         blocks = [*self.unet.down_blocks[-args.level :], self.unet.mid_block] if args.level else [self.unet.mid_block]
         for j, block in enumerate(blocks):
             block.register_forward_hook(lambda m, i, o, j=j: self.hook(j, o))
@@ -221,7 +222,7 @@ class CelebA:
 
     def hook(self, j, out):
         """Applies change to every feature map a block passes on (down blocks also return their skip connections)."""
-        if self.change is None:
+        if self.change is None or (self.groups is not None and j not in self.groups):
             return out
         if torch.is_tensor(out):
             return self.change((j, 0), out)
@@ -360,6 +361,7 @@ if __name__ == "__main__":
     p.add_argument("--cases", type=int, nargs="+", default=list(range(10)))
     p.add_argument("--seed_base", type=int, default=2 * 10**6)
     p.add_argument("--level", type=int, default=0, help="CelebA: also mix the features of this many of the deepest down blocks.")
+    p.add_argument("--groups", type=int, nargs="+", help="CelebA: steer only these of the blocks selected by --level, numbered in the order of the network.")
     p.add_argument("--bank", type=int, default=1024, help="CelebA: number of generated faces the mixed features are chosen from.")
     p.add_argument("--same", action="store_true", help="CelebA: mix faces with the same predicted value, so that the attribute itself is not mixed in.")
     p.add_argument("--gamma", type=float, default=0, help="CelebA: steer with attribute directions, a share of 1 adds this multiple of the mean difference.")

@@ -15,6 +15,7 @@ class Sampler:
     def __init__(self, model: nn.Module, cfg: float = 1.5, steps: int = 50) -> None:
         self.model, self.cfg, self.steps = model, cfg, steps
         self.null = model.y_embedder.num_classes
+        self.blocks, self.base = None, None  # Only these blocks get y_emb, all others the class embedding base of the seed. None: every block and the last layer.
 
     @torch.no_grad()
     def __call__(self, noise: Tensor, y_emb: Tensor, hook=None, start: int = 0, states: list | None = None) -> Tensor:
@@ -33,11 +34,12 @@ class Sampler:
                 states.append(x)
             h = m.x_embedder(torch.cat([x, x])) + m.pos_embed
             c = m.t_embedder(t.expand(2 * n)) + torch.cat([y_emb(i) if callable(y_emb) else y_emb, null])
+            kept = c if self.blocks is None else m.t_embedder(t.expand(2 * n)) + torch.cat([self.base.expand(n, -1), null])
             for b, block in enumerate(m.blocks):
-                h = block(h, c)
+                h = block(h, c if self.blocks is None or b in self.blocks else kept)
                 if hook is not None:
                     h = hook(b, h, i)
-            v_cond, v_null = m.unpatchify(m.final_layer(h, c)).chunk(2)
+            v_cond, v_null = m.unpatchify(m.final_layer(h, kept)).chunk(2)
             x = x + (t_next - t) * (v_null + self.cfg * (v_cond - v_null))
         return x
 

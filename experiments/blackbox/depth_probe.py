@@ -15,7 +15,7 @@ sys.path += [str(Path(__file__).resolve().parents[2]), str(Path(__file__).parent
 from task_loop import CelebA, Mix  # noqa: E402
 from torchvision.utils import save_image  # noqa: E402
 
-PILOT_FACES, PILOT_SEED, FINAL_SEED, EXAMPLES = 20, 2 * 10**6, 2 * 10**7, {"Eyeglasses": 4, "Smiling": 8}
+PILOT_FACES, PILOT_SEED, FINAL_SEED, EXAMPLES = 20, 2 * 10**6, 2 * 10**7, {"Bangs": 9, "Smiling": 8}
 
 
 @torch.no_grad()
@@ -30,7 +30,7 @@ def main(depth: int, folder: Path) -> None:
         z[:, phase:, concept] = 1
         return z.flatten(1)
 
-    for case in range(PILOT_FACES):
+    for case in range(0 if (out / f"depth_{depth}.json").exists() else PILOT_FACES):
         label = labels[case % len(labels)]
         task.seed(label, torch.Generator(device).manual_seed(PILOT_SEED + case))
         logits = task.sut(space(torch.cat([path(j, 0) for j in range(8)]), 20))
@@ -40,6 +40,8 @@ def main(depth: int, folder: Path) -> None:
         seed = task.seed(labels[case % len(labels)], torch.Generator(device).manual_seed(FINAL_SEED + case))[0]
         save_image(seed, out / f"{name}_seed.png")
         save_image(space(path(0, 1), 1), out / f"{name}_{depth}.png")
+    if not faces:  # The check is done already, only the images were rendered again.
+        return
     (out / f"depth_{depth}.json").write_text(json.dumps(faces))
     print(depth, "faces with a flip", sum(any(f["flips"]) for f in faces), "of", len(faces), "flips", sum(sum(f["flips"]) for f in faces), "of", 8 * len(faces))
 

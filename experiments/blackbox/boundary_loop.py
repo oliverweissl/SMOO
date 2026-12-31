@@ -147,8 +147,11 @@ def main(args):
     from space_test import pick_target
 
     b, out = Bench(args.gpu, args.sut, args.batch), Path(args.out)
+    blocks = set(range(args.blocks[0], args.blocks[1] + 1)) if args.blocks else None
     for case in args.cases:
+        b.sampler.blocks = None
         origin, image, logits, states, trials = b.seed(case, args.seed_base)
+        b.sampler.blocks, b.sampler.base = blocks, b.table[origin][None]
         target = pick_target(logits, origin) if args.goal == "target" else None
         others = [c for c in logits.argsort(descending=True).tolist() if c != origin][: args.rivals if target is None else 1]
         space = ConvexMix(b.sampler, b.table[origin][None], b.table[others])
@@ -211,6 +214,7 @@ if __name__ == "__main__":
     p.add_argument("--sut", default="default", choices=["default", "eff", "vit"])
     p.add_argument("--goal", default="any", choices=["any", "target"])
     p.add_argument("--space", default="class", choices=["class", "noise"], help="noise: ablation, the same search on the starting noise.")
+    p.add_argument("--blocks", type=int, nargs=2, help="First and last transformer block that receive the mix, the others keep the class of the seed. Default: all.")
     p.add_argument("--methods", nargs="+", default=["projector", "scan", "random", "evolution", "search", "blindscan"])
     p.add_argument("--cases", type=int, nargs="+", default=list(range(10)))
     p.add_argument("--seed_base", type=int, default=2 * 10**6)

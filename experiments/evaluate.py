@@ -163,7 +163,7 @@ def evaluate(cases: list[Case], task: str, sut, referee, lpips) -> dict[str, np.
                 row["flip"] = row["seed_correct"] and not (after == c.label).any().item()
             else:
                 changed = (before > 0) != (after > 0)
-                row |= {"flip": changed[c.label].item(), "others_changed": (changed.sum() - changed[c.label].int()).item() / (len(changed) - 1)}
+                row |= {"seed_value": (before[c.label] > 0).item(), "flip": changed[c.label].item(), "others_changed": (changed.sum() - changed[c.label].int()).item() / (len(changed) - 1)}
         if torch.equal(c.seed, c.result):  # The search found no failure and returned the seed, so there is no test case whose distance could be measured.
             row |= {k: float("nan") for k in ("lpips", "ms_ssim", "others_changed") if k in row}
         rows.append(row)
