@@ -3,8 +3,10 @@
 ImageNet mixes class embeddings. The other two generators have no class input, so the mix uses what steers them:
   driving  Text prompt (Stable Diffusion 1.5 with a segmentation ControlNet). Mixed with prompts of four other objects and four conditions.
            The segmentation map is never changed. Failure: none of the five most confident candidates of YOLOv8 shows the tested object.
-  celeba   Bottleneck features of the unconditional U-Net, mixed with those of eight other generated faces for which the SUT predicts the opposite value
-           of the tested attribute. The faces come from one bank that is generated once. Failure: the predicted attribute value changes.
+  celeba   Features of the bottleneck and the deepest down blocks of the unconditional U-Net. Final setting (--gamma 2 --own --level 2): eight attribute directions,
+           each the mean feature difference between generated faces with and without an attribute according to the SUT. One is that of the tested attribute.
+           Without --gamma: mixed with the features of eight other generated faces for which the SUT predicts the opposite value.
+           The faces come from one bank that is generated once. Failure: the predicted attribute value changes.
 """
 
 import argparse

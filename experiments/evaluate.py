@@ -164,8 +164,10 @@ def evaluate(cases: list[Case], task: str, sut, referee, lpips) -> dict[str, np.
             else:
                 changed = (before > 0) != (after > 0)
                 row |= {"flip": changed[c.label].item(), "others_changed": (changed.sum() - changed[c.label].int()).item() / (len(changed) - 1)}
+        if torch.equal(c.seed, c.result):  # The search found no failure and returned the seed, so there is no test case whose distance could be measured.
+            row |= {k: float("nan") for k in ("lpips", "ms_ssim", "others_changed") if k in row}
         rows.append(row)
-    return {k: np.array([r[k] for r in rows], dtype=float) for k in rows[0]} | spread(cases, lpips.device)
+    return {k: np.array([r[k] for r in rows], dtype=float) for k in rows[0]} | spread([c for c in cases if not torch.equal(c.seed, c.result)], lpips.device)
 
 
 def main(args):
@@ -187,7 +189,7 @@ def main(args):
         report[name] = {k: v.tolist() for k, v in values.items()}
         print(f"\n{name} ({args.task}, {args.sut}), n = {len(values['flip'])}")
         for k, v in values.items():
-            print(f"  {k:15} mean {v.mean():9.3f}  sd {v.std():9.3f}  median {np.median(v):9.3f}")
+            print(f"  {k:15} mean {np.nanmean(v):9.3f}  sd {np.nanstd(v):9.3f}  median {np.nanmedian(v):9.3f}")
     if args.out:
         Path(args.out).write_text(json.dumps(report))
 

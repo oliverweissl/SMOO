@@ -38,7 +38,7 @@ def load(name):
 
 
 def center(key, values):
-    return np.median(values) if key == "runtime" else values.mean()  # One stalled run would dominate the mean runtime.
+    return np.median(values) if key == "runtime" else np.nanmean(values)  # One stalled run would dominate the mean runtime.
 
 
 def cells(data, method, measures, task, tests=None):
@@ -58,11 +58,11 @@ def cells(data, method, measures, task, tests=None):
         if "MODUS" in values and len(values) > 1 and shown[method] == max(shown.values(), key=lambda v: sign * v):
             text = rf"\best{{{text}}}"
         if sd:
-            text += rf"\sd{{{values[method].std():.{digits}f}}}"
+            text += rf"\sd{{{np.nanstd(values[method]):.{digits}f}}}"
         if tests is not None:
             text += r"\sig" if tests.get((method, key), 1) < 0.05 else ""
         elif method != "MODUS" and "MODUS" in values and len(values[method]) > 1:
-            p = mannwhitneyu(values["MODUS"], values[method], alternative="greater" if sign > 0 else "less").pvalue
+            p = mannwhitneyu(values["MODUS"], values[method], nan_policy="omit", alternative="greater" if sign > 0 else "less").pvalue
             print(f"{method:10} {key:15} p = {p:.2g}")
             text += r"\sig" if p < 0.05 else ""
         out.append(shade + text)
@@ -91,7 +91,8 @@ def comparison(measures):
 def ablation():
     versions = [("MODUS", r"\hl\toolrow"), ("random_paths", "Random paths and shares"), ("random_mixes", "Random mixes"), ("noise", "Starting noise")]
     measures, data = [m for m in EFFECT if m[0] != "escape"], load("ablation")
-    raw = [(wilcoxon(d[k] - data["MODUS"][k]).pvalue if np.any(d[k] != data["MODUS"][k]) else 1.0, m, k, np.mean(d[k] - data["MODUS"][k]) * sign)
+    difference = lambda d, k: (d[k] - data["MODUS"][k])[~np.isnan(d[k] - data["MODUS"][k])]  # Only test cases for which both versions found a failure.
+    raw = [(wilcoxon(difference(d, k)).pvalue if np.any(difference(d, k)) else 1.0, m, k, np.mean(difference(d, k)) * sign)
            for m, d in data.items() if m != "MODUS" for k, sign in (("valid_flip", 1), ("ms_ssim", 1), ("lpips", -1))]
     tests, adjusted = {}, 0.0
     for i, (p, m, k, gain) in enumerate(sorted(raw)):  # Holm correction, a dagger only where the version is worse than MODUS.

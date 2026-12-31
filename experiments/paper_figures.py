@@ -1,6 +1,6 @@
 """
 Draws the result figures of the paper in one visual language.
-Run: python paper_figures.py <output dir> <MODUS folder> <Mimicry folder> <GIFTbench folder> <Mimicry CelebA folder>
+Run: python paper_figures.py <output dir> <MODUS folder> <Mimicry folder> <GIFTbench folder> <Mimicry CelebA folder> <MODUS CelebA folder>
 The first three folders hold the ImageNet runs with WideResNet.
 """
 import json
@@ -91,9 +91,9 @@ def pick_examples():
     from torchvision.models import Wide_ResNet50_2_Weights
 
     names, sut, picked = Wide_ResNet50_2_Weights.IMAGENET1K_V2.meta["categories"], load_imagenet_classifier("default").eval(), {}
-    modus, mimicry, gift, mimicry_celeba = sys.argv[2:6]
+    modus, mimicry, gift, mimicry_celeba, modus_celeba = sys.argv[2:7]
     for row, label, file, folders in (("imagenet_teddybear", 850, "imagenet_default", {"hynea": modus, "mimicry": mimicry, "mrm": gift}),
-                                      ("celeba_smiling", 31, "celeba_default", {"mimicry": mimicry_celeba})):
+                                      ("celeba_smiling", 31, "celeba_default", {"hynea": modus_celeba, "mimicry": mimicry_celeba})):
         report = json.loads((HERE.parent / f"defaults/hynea/runs/evaluation/{file}.json").read_text())
         for m, folder in folders.items():
             cases, v = read(Path(folder)), report[NAMES[m]]
