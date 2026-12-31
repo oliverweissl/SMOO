@@ -80,6 +80,52 @@ def plot_budget():
     fig.savefig(OUT / "budget.pdf")
 
 
+def plot_depth():
+    """How many blocks of the unconditional CelebA generator are steered: (a) success, (b) visual change, (c) the same direction at full share for each number."""
+    base, blocks = HERE.parent / "defaults/hynea/runs/blackbox_final_celeba", [0, 1, 2, 3]
+    runs = [{json_file.parent.name: json.loads(json_file.read_text()) for json_file in (base / f"depth_{d}/scan/runs/hynea_custom_binary").glob("*/stats.json")}
+            for d in blocks]
+    if any(len(r) != CASES for r in runs):
+        print("Depth test: not finished, not drawn.", [len(r) for r in runs])
+        return
+    probes = [json.loads((base / f"probe/depth_{d}.json").read_text()) for d in blocks]
+    success, quick = [np.mean([s["success"] for s in r.values()]) for r in runs], [np.mean([any(f["flips"]) for f in p]) for p in probes]
+    pairs = [[(runs[d][k]["lpips"], runs[d - 1][k]["lpips"]) for k in runs[d] if runs[d][k]["success"] and runs[d - 1][k]["success"]] for d in blocks[1:]]
+    lpips = [[s["lpips"] for s in r.values() if s["success"]] for r in runs]
+    print("Depth: success", success, "quick check", quick, "flips per direction", [np.mean([f["flips"] for f in p]).round(3) for p in probes],
+          "mean LPIPS", [np.mean(v).round(3) if v else None for v in lpips], "median", [np.median(v).round(3) if v else None for v in lpips],
+          "same faces, this and one block less", [(len(p), *np.mean(p, axis=0).round(3)) if p else None for p in pairs])
+    fig = plt.figure(figsize=(TEXT_WIDTH, 1.5))
+    color, axes = COLORS["hynea"], [fig.add_axes([x, 0.24, 0.165, 0.57]) for x in (0.065, 0.32)]
+    axes[0].plot(blocks, success, color=color, marker="o", lw=1.3, ms=3.8, mec="white", mew=0.4, label="Full search")
+    axes[0].plot(blocks, quick, color=MUTED, marker="s", lw=1.1, ms=3.4, mec="white", mew=0.4, ls=(0, (3, 2)), label="Quick check")
+    axes[0].set(ylim=(0, 1.05), yticks=[0, 0.5, 1], ylabel="Attribute flipped")
+    axes[0].legend(frameon=False, fontsize=5.5, loc="lower right", handlelength=1.8, borderaxespad=0)
+    for d in blocks:
+        if lpips[d]:
+            low, mid, high = np.percentile(lpips[d], (25, 50, 75))
+            axes[1].plot([d, d], [low, high], color=color, lw=1.1, alpha=0.5)
+            axes[1].plot(d, mid, color=color, marker="o", ms=4, mec="white", mew=0.4)
+    axes[1].set(ylabel="LPIPS to the seed")
+    axes[1].set_ylim(bottom=0)
+    for ax, title in zip(axes, ("(a) Success", "(b) Visual change")):
+        fig.text(ax.get_position().x0 + 0.0825, 0.945, title, ha="center", va="center", fontsize=7.5, fontweight="bold")
+        ax.set(xticks=blocks, xlim=(-0.35, 3.35), xlabel="Preceding blocks")
+        ax.grid(axis="x", visible=False)
+    left, size, gap = 0.56, 0.44 / 5, 0.004
+    height = size * TEXT_WIDTH / 1.5
+    fig.text(left + 0.22, 0.945, "(c) Same direction at full share", ha="center", va="center", fontsize=7.5, fontweight="bold")
+    for r, name in enumerate(("Eyeglasses", "Smiling")):
+        for c, kind in enumerate(("seed", *blocks)):
+            ax = fig.add_axes([left + c * size, 0.45 - r * (height + 0.02), size - gap, height])
+            ax.imshow(Image.open(base / f"probe/{name}_{kind}.png"), aspect="auto")
+            ax.axis("off")
+            if r == 0:
+                fig.text(left + (c + 0.5) * size - gap / 2, 0.45 + height + 0.045, "Seed" if kind == "seed" else str(kind), ha="center", va="center", fontsize=6.5, color=MUTED)
+        fig.text(left - 0.013, 0.45 - r * (height + 0.02) + height / 2, name, rotation=90, ha="center", va="center", fontsize=6, color=MUTED)
+    fig.savefig(OUT / "depth.pdf", dpi=600)
+
+
 def pick_examples():
     """Images and changed prediction per method and row. For runs evaluated by evaluate.py, this is the test case with the median LPIPS among the
     successful ones, so the choice is not made by hand. The other images of GIFTbench are stored in examples/. Missing entries stay blank."""
@@ -155,4 +201,5 @@ def plot_examples():
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
     plot_budget()
+    plot_depth()
     plot_examples()
