@@ -58,15 +58,6 @@ def center(key, values):
     return np.median(values) if key == "runtime" else np.nanmean(values)  # One stalled run would dominate the mean runtime.
 
 
-def holm(raw):
-    """Corrected p-values for a dictionary of p-values."""
-    adjusted, highest = {}, 0.0
-    for i, (k, p) in enumerate(sorted(raw.items(), key=lambda x: x[1])):
-        highest = max(highest, min(1.0, p * (len(raw) - i)))
-        adjusted[k] = highest
-    return adjusted
-
-
 def advantage(modus, other, sign):
     """Vargha-Delaney effect size: probability that a test case of MODUS has the better value, ties count half."""
     a, b = (x[~np.isnan(x)] * sign for x in (modus, other))
@@ -101,7 +92,7 @@ def cells(data, method, measures, task, tests):
 
 
 def comparison(measures):
-    """Rows of one table. All tests of the table are corrected together."""
+    """Rows of one table."""
     everything = {s[0]: load(s[0]) for s in SETTINGS}
     raw, effect = {}, {}
     for name, task, _ in SETTINGS:
@@ -116,9 +107,9 @@ def comparison(measures):
                 if m != "MODUS" and task in tasks and key in d and key in data.get("MODUS", {}) and len(d[key]) > 1:
                     raw[name, m, key] = mannwhitneyu(data["MODUS"][key], d[key], nan_policy="omit", alternative="greater" if sign > 0 else "less").pvalue
                     effect[name, m, key] = advantage(data["MODUS"][key], d[key], sign)
-    tests = {k: (p, effect[k]) for k, p in holm(raw).items()}
+    tests = {k: (p, effect[k]) for k, p in raw.items()}
     for (name, m, key), (p, e) in tests.items():
-        print(f"{name:17} {m:10} {key:15} p = {raw[name, m, key]:.2g}, corrected {p:.2g}, effect {e:.2f}")
+        print(f"{name:17} {m:10} {key:15} p = {p:.2g}, effect {e:.2f}")
     print(len(raw), "tests")
     lines = []
     for task in ("imagenet", "celeba", "yolo"):
@@ -139,12 +130,12 @@ def ablation():
     measures, data = EFFECT, load("ablation")
     difference = lambda d, k: (d[k] - data["MODUS"][k])[~np.isnan(d[k] - data["MODUS"][k])]  # Only test cases for which both versions found a failure.
     pairs = [(m, k, sign) for m in data if m != "MODUS" for k, sign in (("label_kept", 1), ("ms_ssim", 1), ("lpips", -1))]
-    adjusted = holm({(m, k): wilcoxon(difference(data[m], k)).pvalue if np.any(difference(data[m], k)) else 1.0 for m, k, _ in pairs})
+    raw = {(m, k): wilcoxon(difference(data[m], k)).pvalue if np.any(difference(data[m], k)) else 1.0 for m, k, _ in pairs}
     tests = {}
     for m, k, sign in pairs:  # A mark only where the version is worse than MODUS.
         gain, size = np.mean(difference(data[m], k)) * sign, advantage(data["MODUS"][k], data[m][k], sign)
-        tests[m, k] = (adjusted[m, k] if gain < 0 else 1.0, size)
-        print(f"ablation {m} {k}: gain {gain:+.3f}, corrected p = {adjusted[m, k]:.2g}, effect {size:.2f}")
+        tests[m, k] = (raw[m, k] if gain < 0 else 1.0, size)
+        print(f"ablation {m} {k}: gain {gain:+.3f}, p = {raw[m, k]:.2g}, effect {size:.2f}")
     return [" & ".join([label] + cells(data, m, measures, "imagenet", tests)) + r" \\" for m, label in versions]
 
 
