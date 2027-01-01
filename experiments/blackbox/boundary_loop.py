@@ -20,7 +20,7 @@ import torch
 
 sys.path += [str(Path(__file__).resolve().parents[2]), str(Path(__file__).parent), str(Path(__file__).resolve().parents[1])]
 from full_loop import lead, rival  # noqa: E402
-from steering import ConvexMix, class_evidence, NoiseMix, Projector, contrast  # noqa: E402
+from steering import ConvexMix, class_evidence, LatentMix, NoiseMix, Projector, contrast  # noqa: E402
 
 
 class Search:
@@ -168,6 +168,11 @@ def main(args):
         if args.space == "noise":
             g = torch.Generator(b.device).manual_seed(5 * 10**7 + case)
             space = NoiseMix(b.sampler, b.table[origin][None], torch.randn(space.k, *states[0].shape[1:], generator=g, device=b.device))
+        elif args.space in ("blend", "renoise"):
+            g = torch.Generator(b.device).manual_seed(6 * 10**7 + case)
+            mixed = b.table[others] if args.space == "blend" else torch.randn(len(others), *states[0].shape[1:], generator=g, device=b.device)
+            with torch.no_grad(), b.half:
+                space = LatentMix(b.sampler, b.table[origin][None], states, mixed, tuple(args.phases), args.space)
 
         recent = {}
 
@@ -237,7 +242,8 @@ if __name__ == "__main__":
     p.add_argument("--gpu", type=int, default=0)
     p.add_argument("--sut", default="default", choices=["default", "eff", "vit"])
     p.add_argument("--goal", default="any", choices=["any", "target"])
-    p.add_argument("--space", default="class", choices=["class", "noise"], help="noise: ablation, the same search on the starting noise.")
+    p.add_argument("--space", default="class", choices=["class", "noise", "blend", "renoise"],
+                   help="Ablations, the same search on the starting noise (noise) or on the latents between the steps (blend, renoise).")
     p.add_argument("--dump", action="store_true", help="Store every failure of the search in failures.pt.")
     p.add_argument("--phases", type=int, nargs=4, default=[0, 4, 8, 14], help="Denoising steps from which a modulation can start.")
     p.add_argument("--guard", action="store_true", help="Prefer failures for which the generator still sees the original class.")

@@ -217,6 +217,47 @@ class NoiseMix(ConvexMix):
         return torch.cat(out)
 
 
+class LatentMix(ConvexMix):
+    """Ablation: the same search on the latents between the denoising steps. The class input stays that of the seed.
+
+    The latent before the first changed step is replaced once by a mix, all later steps run as usual.
+    blend: mix with the latent that another class reaches at this step from the same noise. The noise part is shared, so the mix is a valid latent.
+           It has no effect at step 0, where all latents are the same noise.
+    renoise: keep the image part of the latent and mix its noise part with another random noise, on the sphere. At step 0 this is NoiseMix.
+    """
+
+    def __init__(self, sampler: Sampler, y_emb: Tensor, states: list[Tensor], others: Tensor, phases: tuple[int, ...], kind: str) -> None:
+        """others: class embeddings (blend) or random noises (renoise)."""
+        self.sampler, self.y_emb, self.basis, self.phases, self.k = sampler, y_emb, others, phases, len(others) * len(phases)
+        grid, self.parts = torch.linspace(1, 0, sampler.steps + 1).tolist(), []
+        if kind == "blend":
+            reached: list[Tensor] = []
+            sampler(states[0].expand(len(others), -1, -1, -1), others, states=reached, stop=max(phases) + 1)
+        for p in phases:  # (what stays, seed part of the mix, other parts of the mix, keep the length?)
+            if kind == "blend":
+                self.parts.append((torch.zeros_like(states[p]), states[p], reached[p], False))
+            else:  # x_t = (1 - t) image + t noise, and the step taken from here gives noise - image.
+                t, v = grid[p], (states[p + 1] - states[p]) / (grid[p + 1] - grid[p])
+                self.parts.append(((1 - t) * (states[p] - t * v), t * (states[p] + (1 - t) * v), t * others.to(states[p]), True))
+
+    def __call__(self, z: Tensor, states: list[Tensor], batch: int = 20) -> Tensor:
+        w = z.view(len(z), len(self.phases), -1).to(states[0])
+        used, out = (w.sum(-1) > 0).float(), None
+        first = torch.where(used.any(1), used.argmax(1), len(self.phases) - 1)
+        for f in first.unique().tolist():
+            stays, own, other, sphere = self.parts[f]
+            for idx in (first == f).nonzero()[:, 0].split(batch):
+                share = w[idx, f]
+                x = (1 - share.sum(1))[:, None, None, None] * own + torch.einsum("nc,cdhw->ndhw", share, other)
+                if sphere:
+                    size = own.norm() * (1 - share.sum(1)) + share @ other.flatten(1).norm(dim=1)
+                    x = x * (size / x.flatten(1).norm(dim=1))[:, None, None, None]
+                x = self.sampler(stays + x, self.y_emb.expand(len(idx), -1), start=self.phases[f])
+                out = x.new_zeros(len(z), *x.shape[1:]) if out is None else out
+                out[idx] = x
+        return out
+
+
 @torch.no_grad()
 def class_evidence(model: nn.Module, latents: Tensor, origin: int, other: int | Tensor, times: tuple[float, ...] = (0.5, 0.6, 0.7, 0.8, 0.9), noises: int = 2) -> Tensor:
     """How much better the generator denoises clean latents under the original class than under the other one, per image.

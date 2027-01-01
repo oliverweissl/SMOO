@@ -170,6 +170,7 @@ class CelebA:
         self.scheduler.set_timesteps(STEPS, device=device)
         self.model, self.change = load_celeba_classifier().eval().to(device), None
         self.fixed = getattr(args, "fixed", None)
+        self.free = getattr(args, "free", False)
         self.groups = getattr(args, "groups", None)  # Only the hooks with these numbers steer, None: all. With level 3: 0 to 2 are the down blocks from -3 to -1, 3 is the bottleneck.
         blocks = [*self.unet.down_blocks[-args.level :], self.unet.mid_block] if args.level else [self.unet.mid_block]
         for j, block in enumerate(blocks):
@@ -294,6 +295,8 @@ class CelebA:
             w = weights(self.step).to(h)
             if self.gamma:  # The length of the features stays that of the seed.
                 moved = h + self.gamma * torch.einsum("nc,cdhw->ndhw", w, self.donors[self.step // self.BIN, key].to(h))
+                if self.free:  # Exactly the mix of the other tasks: (1 - sum w) h + sum w (h + gamma d).
+                    return moved
                 return moved * (h.flatten(1).norm(dim=1) / moved.flatten(1).norm(dim=1))[:, None, None, None]
             donors = self.donors[self.step, key].to(h)
             mixed = h * (1 - w.sum(1))[:, None, None, None] + torch.einsum("nc,cdhw->ndhw", w, donors)
@@ -377,6 +380,7 @@ if __name__ == "__main__":
     p.add_argument("--same", action="store_true", help="CelebA: mix faces with the same predicted value, so that the attribute itself is not mixed in.")
     p.add_argument("--gamma", type=float, default=0, help="CelebA: steer with attribute directions, a share of 1 adds this multiple of the mean difference.")
     p.add_argument("--own", action="store_true", help="CelebA: one of the eight directions is that of the tested attribute.")
+    p.add_argument("--free", action="store_true", help="CelebA, with --gamma: do not rescale the changed features to the length of the features of the seed.")
     p.add_argument("--fixed", choices=["drop", "clean"], help="CelebA, with --own: leave out the direction of the tested attribute, or also remove its part from the others.")
     p.add_argument("--budget", type=int, default=100)
     p.add_argument("--phases", type=int, nargs=4, default=[0, 4, 8, 14], help="Denoising steps from which a modulation can start.")
