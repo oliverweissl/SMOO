@@ -18,17 +18,17 @@ class Sampler:
         self.blocks, self.base = None, None  # Only these blocks get y_emb, all others the class embedding base of the seed. None: every block and the last layer.
 
     @torch.no_grad()
-    def __call__(self, noise: Tensor, y_emb: Tensor, hook=None, start: int = 0, states: list | None = None) -> Tensor:
+    def __call__(self, noise: Tensor, y_emb: Tensor, hook=None, start: int = 0, states: list | None = None, stop: int | None = None) -> Tensor:
         """hook(block index, tokens of both guidance halves, step) returns the changed tokens. y_emb may be a function of the step.
 
-        With start > 0, noise is the latent before that step and only the remaining steps are computed.
+        With start > 0, noise is the latent before that step and only the remaining steps are computed, up to (not including) stop.
         A list passed as states receives the latent before every step.
         """
         m, n = self.model, noise.size(0)
         null = m.y_embedder.embedding_table.weight[self.null].expand(n, -1)
         grid, x = torch.linspace(1, 0, self.steps + 1, device=noise.device), noise
         for i, (t, t_next) in enumerate(zip(grid[:-1], grid[1:])):
-            if i < start:
+            if i < start or i >= (stop or self.steps):
                 continue
             if states is not None:
                 states.append(x)

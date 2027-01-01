@@ -1,7 +1,7 @@
 """Writes the result tables of the paper from the files of evaluate.py. Run: python paper_tables.py <results dir> <paper dir>
 
 Results: <task>_<sut>.json (imagenet_default, imagenet_eff, imagenet_vit, celeba_default, driving_default) with the methods MODUS, Mimicry and
-GIFTbench, and ablation.json with the versions of MODUS on the same test cases. The answers of the vision-language model are in answers_*.json (vlm_judge.py), the classes the SUT predicts in predictions_imagenet.json (sut_predictions.py). Anything that is not measured yet becomes \\pending, it is never guessed.
+GIFTbench, and ablation.json with the versions of MODUS on the same test cases. The answers of the vision-language model are in answers_*.json (vlm_judge.py), the classes the SUT predicts in predictions_imagenet.json (sut_predictions.py), the KID in realism.json (realism.py). Anything that is not measured yet becomes \\pending, it is never guessed.
 """
 
 import json
@@ -12,7 +12,6 @@ import numpy as np
 from scipy.stats import mannwhitneyu, wilcoxon
 
 sys.path += [str(Path(__file__).parent), str(Path(__file__).resolve().parents[1])]
-from evaluate import group
 
 RESULTS, PAPER = Path(sys.argv[1]), Path(sys.argv[2])
 LARGE = 0.71  # Usual threshold for a large Vargha-Delaney effect.
@@ -26,12 +25,13 @@ TFLOPS = {("Mimicry", "imagenet"): 401 / 268, ("Mimicry", "celeba"): 55 / 744, (
 # Measure, better direction, decimals, show the standard deviation, tasks it exists for.
 EFFECT = [("flip", 1, 2, False, "imagenet celeba yolo"), ("label_kept", 1, 2, False, "imagenet celeba yolo"), ("wrong_classes", 1, 1, False, "imagenet"),
           ("ms_ssim", 1, 3, True, "imagenet celeba yolo"), ("lpips", -1, 3, True, "imagenet celeba yolo"),
-          ("diversity", 1, 3, False, "imagenet celeba yolo"), ("trace_difference", -1, 1, False, "imagenet celeba yolo")]
+          ("kid", -1, 1, False, "imagenet celeba yolo"), ("diversity", 1, 3, False, "imagenet celeba yolo"), ("trace_difference", -1, 1, False, "imagenet celeba yolo")]
 COST = [("evaluations", -1, 0, True, "imagenet celeba yolo"), ("first_failure", -1, 0, True, "imagenet celeba yolo"),
         ("runtime", -1, 1, False, "imagenet celeba yolo"), ("tflops", -1, 0, True, "imagenet celeba yolo")]
 
 MODUS_TFLOPS = json.loads((RESULTS / "modus_tflops.json").read_text()) if (RESULTS / "modus_tflops.json").exists() else {}
 ANSWERS = {k: v for file in sorted(RESULTS.glob("answers_*.json")) for k, v in json.loads(file.read_text()).items()}
+REALISM = json.loads((RESULTS / "realism.json").read_text())
 PREDICTIONS = json.loads((RESULTS / "predictions_imagenet.json").read_text())
 
 
@@ -44,10 +44,12 @@ def load(name):
         answers, seen = ANSWERS.get(key), PREDICTIONS.get(key)
         if answers is not None:  # Label kept: the prediction changed, but the model gives the same answer for the seed and the result.
             assert len(answers["result"]) == len(d["flip"]), (name, m)
-            same = [b in group(a) if task == "imagenet" else a == b for a, b in zip(answers["seed"], answers["result"])]
+            same = [a == b for a, b in zip(answers["seed"], answers["result"])]
             d["label_kept"] = ((d["flip"] > 0) & np.array(same)).astype(float)
-            right = [a in group(c) for a, c in zip(answers["seed"], answers["label"])] if task == "imagenet" else np.array(answers["seed"]) == d.get("seed_value", 1)
+            right = np.array(answers["seed"]) == d.get("seed_value", 1)
             print(f"{name} {m}: the model agrees with the label of the seed in {np.mean(right):.3f} of the cases")
+        if key in REALISM:  # One value for all test cases together, so there is no test.
+            d["kid"] = np.array([REALISM[key]["result"]])
         if seen is not None:  # Variety of the failures: different wrong classes per seed class. Every method has about ten test cases for each class it supports.
             wrong = {c: {b for c2, a, b in zip(seen["label"], seen["seed"], seen["result"]) if c2 == c and a != b} for c in sorted(set(seen["label"]))}
             d["wrong_classes"] = np.array([len(v) for v in wrong.values()], dtype=float)
