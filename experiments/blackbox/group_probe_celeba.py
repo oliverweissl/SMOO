@@ -21,7 +21,7 @@ NAMES = ["down-3", "down-2", "down-1", "bottleneck"]  # In the order of the hook
 @torch.no_grad()
 def main(folder: Path, out: Path) -> None:
     device = torch.device("cuda:0")
-    task = CelebA(device, 8, Namespace(same=False, gamma=2.0, own=True, level=3, bank=1024, out=folder))
+    task = CelebA(device, 8, Namespace(same=False, gamma=2.0, own=True, level=3, bank=1024, out=folder, free=True))
     space, labels, metric, rows = Mix(task.render, 8, device), list(task.CLASSES), lpips.LPIPS(net="vgg", verbose=False).eval().to(device), []
     z = torch.zeros(8, 4, 8, device=device)
     for j in range(8):

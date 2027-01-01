@@ -8,7 +8,7 @@ from pathlib import Path
 RUNS, OUT = Path(sys.argv[1]), Path(sys.argv[2])
 COST = json.loads((RUNS / "flops.json").read_text())
 FOLDERS = {"imagenet_default": "imagenet/scan/runs/hynea_custom", "imagenet_eff": "imagenet/scan/runs/hynea_custom_eff", "imagenet_vit": "imagenet/scan/runs/hynea_custom_vit",
-           "celeba_default": "celeba/scan/runs/hynea_custom_binary"}
+           "celeba_default": "celeba_free/scan/runs/hynea_custom_binary"}
 report = {}
 for name, folder in FOLDERS.items():
     stats, task = [json.loads(f.read_text()) for f in (RUNS / folder).glob("*/stats.json")], name.split("_")[0]

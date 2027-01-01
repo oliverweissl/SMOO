@@ -35,7 +35,7 @@ def main(bank: Path, out: Path) -> None:
             print(name, "class", origin, "blocks", 7 * g, "to", 7 * g + 6, "prediction", b.sut(x).argmax().item(), "concept", others[0], flush=True)
     del b
     torch.cuda.empty_cache()
-    task = CelebA(device, 8, Namespace(same=False, gamma=2.0, own=True, level=3, bank=1024, out=bank))
+    task = CelebA(device, 8, Namespace(same=False, gamma=2.0, own=True, level=3, bank=1024, out=bank, free=True))
     space, labels = Mix(task.render, 8, device), list(task.CLASSES)
     for name, case in (("Bangs", 9), ("Smiling", 8)):
         label, task.groups = labels[case % len(labels)], None
