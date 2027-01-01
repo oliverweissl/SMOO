@@ -128,7 +128,8 @@ def comparison(measures):
 
 
 def ablation():
-    versions = [("MODUS", r"\hl\toolrow"), ("random_paths", "Random paths and shares"), ("random_mixes", "Random mixes"), ("noise", "Starting noise")]
+    versions = [("MODUS", r"\hl\toolrow"), ("random_paths", "Random paths and shares"), ("random_mixes", "Random mixes"), ("noise", "Starting noise"),
+                ("renoise", "Latents, other noise"), ("blend", "Latents, other class"), ("late", "Conditioning, later start")]
     measures, data = EFFECT, load("ablation")
     difference = lambda d, k: (d[k] - data["MODUS"][k])[~np.isnan(d[k] - data["MODUS"][k])]  # Only test cases for which both versions found a failure.
     pairs = [(m, k, sign) for m in data if m != "MODUS" for k, sign in (("label_kept", 1), ("ms_ssim", 1), ("lpips", -1))]
