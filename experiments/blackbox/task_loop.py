@@ -171,6 +171,8 @@ class CelebA:
         self.model, self.change = load_celeba_classifier().eval().to(device), None
         self.fixed = getattr(args, "fixed", None)
         self.free = getattr(args, "free", False)
+        self.blend = getattr(args, "space", "class") == "blend"
+        assert not self.blend or self.gamma, "Mixing latents needs the attribute directions (--gamma)."
         self.groups = getattr(args, "groups", None)  # Only the hooks with these numbers steer, None: all. With level 3: 0 to 2 are the down blocks from -3 to -1, 3 is the bottleneck.
         blocks = [*self.unet.down_blocks[-args.level :], self.unet.mid_block] if args.level else [self.unet.mid_block]
         for j, block in enumerate(blocks):
@@ -280,6 +282,9 @@ class CelebA:
                     if self.fixed == "clean":
                         others = others - (others @ own / own.dot(own).clamp_min(1e-12))[:, None] * own
                     self.donors[n] = others.view_as(v[1:]).half()
+            if self.blend:  # The latents that the noise of the seed reaches before every step if one concept is applied at full share from the first step on.
+                self.reached, full = [], torch.eye(len(self.concepts), device=self.device)
+                self.steer(lambda i: full, self.states[0].expand(len(full), -1, -1, -1), states=self.reached)
             return image, y, 1
         self.concepts, self.donors = order.tolist(), {}
 
@@ -291,6 +296,13 @@ class CelebA:
         return image, y, 1
 
     def render(self, weights, n, start):
+        if self.blend:
+            w = weights(start)
+            x = self.states[start] * (1 - w.sum(1))[:, None, None, None] + torch.einsum("nc,cdhw->ndhw", w.to(self.states[start]), self.reached[start])
+            return self.sample(x, None, start)
+        return self.steer(weights, self.states[start].expand(n, -1, -1, -1), start)
+
+    def steer(self, weights, x, start=0, states=None):
         def change(key, h):
             w = weights(self.step).to(h)
             if self.gamma:  # The length of the features stays that of the seed.
@@ -304,7 +316,7 @@ class CelebA:
             size = h.flatten(1).norm(dim=1) * (1 - w.sum(1)) + w @ donors.flatten(1).norm(dim=1)
             return mixed * (size / mixed.flatten(1).norm(dim=1))[:, None, None, None]
 
-        return self.sample(self.states[start].expand(n, -1, -1, -1), change, start)
+        return self.sample(x, change, start, states)
 
 
 TASKS = {"driving": (Driving, "hynea_custom_yolo", 10), "celeba": (CelebA, "hynea_custom_binary", 20)}
@@ -382,6 +394,8 @@ if __name__ == "__main__":
     p.add_argument("--own", action="store_true", help="CelebA: one of the eight directions is that of the tested attribute.")
     p.add_argument("--free", action="store_true", help="CelebA, with --gamma: do not rescale the changed features to the length of the features of the seed.")
     p.add_argument("--fixed", choices=["drop", "clean"], help="CelebA, with --own: leave out the direction of the tested attribute, or also remove its part from the others.")
+    p.add_argument("--space", default="class", choices=["class", "blend"],
+                   help="CelebA: blend mixes the latent before the first changed step with those of the concepts instead of changing features in all later steps.")
     p.add_argument("--budget", type=int, default=100)
     p.add_argument("--phases", type=int, nargs=4, default=[0, 4, 8, 14], help="Denoising steps from which a modulation can start.")
     p.add_argument("--dump", action="store_true", help="Store every failure of the search in failures.pt.")
