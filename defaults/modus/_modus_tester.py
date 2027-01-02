@@ -192,7 +192,10 @@ class ModusTester(SMOO):
         return [r for case in cases if (out / f"{case}.json").exists() for r in json.loads((out / f"{case}.json").read_text())]
 
     def _use_blocks(self, blocks: Any) -> None:
-        self._config.blocks = self._manipulator.blocks = self._config.changed["blocks"] = blocks
+        self._config.blocks = self._manipulator.blocks = blocks
+        self._config.changed.pop("blocks", None)
+        if blocks != self._task.blocks:
+            self._config.changed["blocks"] = blocks
 
     def _claim(self, out: Path) -> None:
         """Store the settings with the results. A folder with other settings is refused, so results of different settings cannot be mixed."""
