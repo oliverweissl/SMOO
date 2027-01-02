@@ -329,6 +329,9 @@ class Faces:
     CLASSES = {5: "Bangs", 15: "Eyeglasses", 16: "Goatee", 18: "Heavy_Makeup", 20: "Male", 31: "Smiling"}
     POOL = ["gray hair", "blond hair", "black hair", "curly hair", "a bald head", "bangs", "a hat", "eyeglasses", "earrings", "a necktie", "a beard", "a mustache", "heavy makeup",
             "red lipstick", "pale skin", "a big nose", "narrow eyes", "a chubby face", "an open mouth", "wrinkles", "a smiling face"]
+    CONDITIONS = ["in dim light", "in bright backlight", "in the harsh light of a flash", "in colorful stage light", "in profile view", "looking down", "with the head tilted", "behind a microphone",
+                  "with a hand in front of the face", "with hair covering the face", "in the rain"]  # Used with --conditions, they leave the tested attribute as it is.
+    GROUPS = [("down_blocks.0", "down_blocks.1"), ("down_blocks.2", "mid_block"), ("up_blocks.1",), ("up_blocks.2", "up_blocks.3")]  # Blocks with a text input, in the order of the network.
     LEFT_OUT = {5: ["a bald head"], 16: ["a beard", "a mustache"], 18: ["red lipstick"], 31: ["an open mouth"]}  # Would change the tested attribute itself.
     NEGATIVE = "blurry, distorted, cartoon, sketch"
     BANK = 8
@@ -342,6 +345,12 @@ class Faces:
         self.pipe = StableDiffusionPipeline.from_pretrained("stable-diffusion-v1-5/stable-diffusion-v1-5", torch_dtype=torch.float16, safety_checker=None).to(device)
         self.pipe.load_lora_weights(args.lora)
         self.pipe.fuse_lora()
+        self.groups, self.strength, self.added, self.swap = args.groups, args.gamma or 1.0, args.added, None
+        self.pool = self.POOL + (self.CONDITIONS if args.conditions else [])
+        for name, module in self.pipe.unet.named_modules():
+            if name.endswith("attn2"):
+                group = next(g for g, blocks in enumerate(self.GROUPS) if name.startswith(blocks))
+                module.register_forward_pre_hook(lambda m, a, k, g=group: (a, {**k, "encoder_hidden_states": self.swap}) if self.swap is not None and g in self.groups else None, with_kwargs=True)
         self.scheduler = DDIMScheduler.from_config(self.pipe.scheduler.config)
         self.scheduler.set_timesteps(STEPS, device=device)
         self.model = load_celeba_classifier().eval().to(device)
@@ -354,6 +363,8 @@ class Faces:
     def prompt(self, label, extra=None):
         who = "A photo of a man" if label == 20 else "A photo of a person"
         parts = [x for x in (self.TESTED[label], extra) if x]
+        if extra in self.CONDITIONS:
+            return who + (f" with {self.TESTED[label]}" if self.TESTED[label] else "") + ", " + extra
         return who + (" with " + " and ".join(parts) if parts else "")
 
     def encode(self, prompts):
@@ -365,7 +376,7 @@ class Faces:
     def rank(self, label):
         """Mean score of the SUT for the tested attribute with every further attribute, lowest first. The noises are not used by any test case."""
         noise = torch.randn(self.BANK, 4, 64, 64, generator=torch.Generator(self.device).manual_seed(777), device=self.device).half()
-        pool = [None] + [x for x in self.POOL if x != self.TESTED[label] and x not in self.LEFT_OUT.get(label, [])]
+        pool = [None] + [x for x in self.pool if x != self.TESTED[label] and x not in self.LEFT_OUT.get(label, [])]
         text, score = self.encode([self.prompt(label, x) for x in pool]), {}
         for x, e in zip(pool, text):
             score[str(x)] = self.sut(self.sample(noise, lambda i: e.expand(len(noise), -1, -1)))[:, label].mean().item()
@@ -373,14 +384,18 @@ class Faces:
         return dict(sorted(score.items(), key=lambda s: s[1]))
 
     @torch.no_grad()
-    def sample(self, x, text, start=0, states=None):
+    def sample(self, x, text, start=0, states=None, mixed=False):
         negative = self.negative.expand(len(x), -1, -1)
         for i, t in enumerate(self.scheduler.timesteps):
             if i < start:
                 continue
             if states is not None:
                 states.append(x)
-            null, cond = self.pipe.unet(torch.cat([x, x]), t, encoder_hidden_states=torch.cat([negative, text(i)]), return_dict=False)[0].chunk(2)
+            given = torch.cat([negative, text(i)])
+            if self.groups and mixed:  # Only the selected blocks receive the mix, the others keep the prompt of the seed.
+                self.swap, given = given, torch.cat([negative, self.text[:1].expand(len(x), -1, -1)])
+            null, cond = self.pipe.unet(torch.cat([x, x]), t, encoder_hidden_states=given, return_dict=False)[0].chunk(2)
+            self.swap = None
             x = self.scheduler.step(null + self.guidance * (cond - null), t, x, return_dict=False)[0]
         return torch.cat([to_8bit(self.pipe.vae.decode(c / self.pipe.vae.config.scaling_factor, return_dict=False)[0].float() * 0.5 + 0.5) for c in x.split(4)])
 
@@ -392,8 +407,10 @@ class Faces:
         return lambda l: -l[:, label]
 
     def seed(self, label, gen):
-        self.concepts = ["without"] + [x for x in self.ranking[label] if x != "None"][:7]
-        self.text = self.encode([self.prompt(label), "A photo of a woman" if label == 20 else "A photo of a person"] + [self.prompt(label, x) for x in self.concepts[1:]])
+        ranked = [x for x in self.ranking[label] if x != "None"]
+        self.concepts = ranked[:8] if self.added else ["without"] + ranked[:7]
+        without = "A photo of a woman" if label == 20 else "A photo of a person"
+        self.text = self.encode([self.prompt(label)] + [without if x == "without" else self.prompt(label, x) for x in self.concepts])
         for trials in range(1, 101):
             noise, self.states = torch.randn(1, 4, 64, 64, generator=gen, device=self.device).half(), []
             image = self.sample(noise, lambda i: self.text[:1], states=self.states)
@@ -412,10 +429,10 @@ class Faces:
             return self.sample(x, lambda i: self.text[:1].expand(n, -1, -1), start)
 
         def text(i):
-            w = weights(i).half()
+            w = weights(i).half() * self.strength
             return self.text[:1] * (1 - w.sum(1))[:, None, None] + torch.einsum("nc,ctd->ntd", w, self.text[1:])
 
-        return self.sample(self.states[start].expand(n, -1, -1, -1), text, start)
+        return self.sample(self.states[start].expand(n, -1, -1, -1), text, start, mixed=True)
 
 
 TASKS = {"faces": (Faces, "hynea_custom_binary", 20), "driving": (Driving, "hynea_custom_yolo", 10), "celeba": (CelebA, "hynea_custom_binary", 20)}
@@ -486,16 +503,18 @@ if __name__ == "__main__":
     p.add_argument("--cases", type=int, nargs="+", default=list(range(10)))
     p.add_argument("--seed_base", type=int, default=2 * 10**6)
     p.add_argument("--level", type=int, default=0, help="CelebA: also mix the features of this many of the deepest down blocks.")
-    p.add_argument("--groups", type=int, nargs="+", help="CelebA: steer only these of the blocks selected by --level, numbered in the order of the network.")
+    p.add_argument("--groups", type=int, nargs="+", help="CelebA: steer only these of the blocks selected by --level, numbered in the order of the network. Faces: groups of blocks with a text input.")
     p.add_argument("--bank", type=int, default=1024, help="CelebA: number of generated faces the mixed features are chosen from.")
     p.add_argument("--same", action="store_true", help="CelebA: mix faces with the same predicted value, so that the attribute itself is not mixed in.")
-    p.add_argument("--gamma", type=float, default=0, help="CelebA: steer with attribute directions, a share of 1 adds this multiple of the mean difference.")
+    p.add_argument("--gamma", type=float, default=0, help="CelebA: steer with attribute directions, a share of 1 adds this multiple of the mean difference. Faces: a share of 1 moves this multiple of the way to the other prompt.")
     p.add_argument("--own", action="store_true", help="CelebA: one of the eight directions is that of the tested attribute.")
     p.add_argument("--free", action="store_true", help="CelebA, with --gamma: do not rescale the changed features to the length of the features of the seed.")
     p.add_argument("--fixed", choices=["drop", "clean"], help="CelebA, with --own: leave out the direction of the tested attribute, or also remove its part from the others.")
     p.add_argument("--space", default="class", choices=["class", "blend"],
                    help="CelebA and faces: blend mixes the latent before the first changed step with those of the concepts instead of changing features in all later steps.")
     p.add_argument("--lora", help="Faces: file of the CelebA LoRA of GIFTbench.")
+    p.add_argument("--added", action="store_true", help="Faces: every concept keeps the tested attribute, no prompt without it.")
+    p.add_argument("--conditions", action="store_true", help="Faces: the concepts can also be conditions such as light and pose.")
     p.add_argument("--budget", type=int, default=100)
     p.add_argument("--phases", type=int, nargs=4, default=[0, 4, 8, 14], help="Denoising steps from which a modulation can start.")
     p.add_argument("--dump", action="store_true", help="Store every failure of the search in failures.pt.")
