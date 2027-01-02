@@ -19,7 +19,7 @@ SETTINGS = [("imagenet_default", "imagenet", "WRN"), ("imagenet_eff", "imagenet"
             ("celeba_default", "celeba", "RN50"), ("driving_default", "yolo", "YOLOv8")]
 ROWS = {"MODUS": r"\hl\toolrow", "Mimicry": r"\mimicryrow", "GIFTbench": r"\mrmrow"}
 # Generator cost per image in TFLOPs (RQ2_Flops.ipynb). The one of MODUS depends on the start steps, so it is counted per test case (modus_tflops.json, written by
-# blackbox/collect_tflops.py from the runs of count_steps.py).
+# modus_extras.py).
 TFLOPS = {("Mimicry", "imagenet"): 401 / 268, ("Mimicry", "celeba"): 55 / 744, ("GIFTbench", "imagenet"): 7387 / 700, ("GIFTbench", "celeba"): 18963 / 1796,
           ("GIFTbench", "yolo"): 13486 / 232}
 # Measure, better direction, decimals, show the standard deviation, tasks it exists for.

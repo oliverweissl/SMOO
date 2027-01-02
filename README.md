@@ -6,6 +6,31 @@ HyNeA generates test images that make a vision model fail. It adapts a small con
 
 Prefer to let a coding agent do it? Jump to [Ask my agent to set it up](#ask-my-agent-to-set-it-up).
 
+## MODUS
+
+MODUS is the black-box successor of HyNeA. It needs only the outputs of the system under test and searches over *modulations* of a frozen diffusion model: the conditioning of another concept is mixed into selected blocks and denoising steps. It runs in the environment described below.
+
+Every task, system under test, ablation, block selection and pilot runs through one script:
+
+```bash
+python experiments/test_modus_script.py search --task imagenet --sut vit --split final --out defaults/modus/runs/imagenet_vit
+python experiments/test_modus_script.py blocks --task celeba --out defaults/modus/runs/celeba_blocks
+python experiments/test_modus_script.py search --task imagenet --split final --set variant=latents --out defaults/modus/runs/latents
+```
+
+The settings of the paper are the defaults. Anything else has to be named with `--set` and is stored in `config.json` next to the results. A folder with results of other settings is refused. Pilot seeds are the default, `--split final` selects the seeds of the reported results.
+
+| Part | Where |
+|---|---|
+| Procedure (seeds, search loop, block selection) | `defaults/modus/_modus_tester.py` |
+| What differs between tasks | `defaults/modus/_tasks.py` |
+| Search | `src/optimizer/_modulation_optimizer.py` |
+| Modulation, one class per generator | `src/manipulator/diffusion_manipulator/modulation/` |
+| Failure margin and visual change | `src/objectives/` (`FailureMargin`, `LPIPS`) |
+| Evaluation, tables and figures of the paper | `experiments/evaluate.py`, `vlm_judge.py`, `realism.py`, `paper_tables.py`, `paper_figures.py`, `modus_extras.py` |
+
+The driving task waits for the original ControlNet and has not been run with this script yet.
+
 ## Setup
 
 Download this repository, then run all commands from its root folder.
