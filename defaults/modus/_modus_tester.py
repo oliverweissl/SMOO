@@ -207,7 +207,7 @@ class ModusTester(SMOO):
             assert not different, f"{out} contains results with other settings: {different}."
             return
         git = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True).stdout.strip()
-        code = {"commit": git("rev-parse", "HEAD"), "uncommitted_changes": bool(git("status", "--porcelain", "--", "src", "defaults", "experiments"))}
+        code = {"commit": git("rev-parse", "HEAD"), "uncommitted_changes": bool(git("status", "--porcelain", "--untracked-files=no", "--", "src", "defaults", "experiments"))}
         file.write_text(json.dumps(settings | code, indent=1))
         logging.info(f"Settings of {out}: {settings}")
 
