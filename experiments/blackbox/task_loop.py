@@ -319,7 +319,106 @@ class CelebA:
         return self.sample(x, change, start, states)
 
 
-TASKS = {"driving": (Driving, "hynea_custom_yolo", 10), "celeba": (CelebA, "hynea_custom_binary", 20)}
+class Faces:
+    """Faces from a text prompt: Stable Diffusion 1.5 with the CelebA LoRA of GIFTbench. Same SUT as CelebA, same mixes as Driving.
+
+    The prompt of the seed names the tested attribute, and a seed is only used if the SUT sees it. Seven concepts keep the attribute and add another one,
+    the eighth one leaves it out. The seven are those that lower the score of the SUT most on average, measured once on faces of their own."""
+
+    TESTED = {5: "bangs", 15: "eyeglasses", 16: "a goatee", 18: "heavy makeup", 20: None, 31: "a smiling face"}
+    CLASSES = {5: "Bangs", 15: "Eyeglasses", 16: "Goatee", 18: "Heavy_Makeup", 20: "Male", 31: "Smiling"}
+    POOL = ["gray hair", "blond hair", "black hair", "curly hair", "a bald head", "bangs", "a hat", "eyeglasses", "earrings", "a necktie", "a beard", "a mustache", "heavy makeup",
+            "red lipstick", "pale skin", "a big nose", "narrow eyes", "a chubby face", "an open mouth", "wrinkles", "a smiling face"]
+    LEFT_OUT = {5: ["a bald head"], 16: ["a beard", "a mustache"], 18: ["red lipstick"], 31: ["an open mouth"]}  # Would change the tested attribute itself.
+    NEGATIVE = "blurry, distorted, cartoon, sketch"
+    BANK = 8
+
+    def __init__(self, device, batch, args):
+        from diffusers import DDIMScheduler, StableDiffusionPipeline
+
+        from models.predictors.load import load_celeba_classifier
+
+        self.device, self.batch, self.guidance, self.blend = device, batch, 5.0, args.space == "blend"
+        self.pipe = StableDiffusionPipeline.from_pretrained("stable-diffusion-v1-5/stable-diffusion-v1-5", torch_dtype=torch.float16, safety_checker=None).to(device)
+        self.pipe.load_lora_weights(args.lora)
+        self.pipe.fuse_lora()
+        self.scheduler = DDIMScheduler.from_config(self.pipe.scheduler.config)
+        self.scheduler.set_timesteps(STEPS, device=device)
+        self.model = load_celeba_classifier().eval().to(device)
+        cache = Path(args.out) / "concepts.json"
+        if not cache.exists():
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps({label: self.rank(label) for label in self.CLASSES}, indent=1))
+        self.ranking = {int(k): v for k, v in json.loads(cache.read_text()).items()}
+
+    def prompt(self, label, extra=None):
+        who = "A photo of a man" if label == 20 else "A photo of a person"
+        parts = [x for x in (self.TESTED[label], extra) if x]
+        return who + (" with " + " and ".join(parts) if parts else "")
+
+    def encode(self, prompts):
+        with torch.no_grad():
+            text, negative = self.pipe.encode_prompt(prompts, self.device, 1, True, [self.NEGATIVE] * len(prompts))
+        self.negative = negative[:1]
+        return text
+
+    def rank(self, label):
+        """Mean score of the SUT for the tested attribute with every further attribute, lowest first. The noises are not used by any test case."""
+        noise = torch.randn(self.BANK, 4, 64, 64, generator=torch.Generator(self.device).manual_seed(777), device=self.device).half()
+        pool = [None] + [x for x in self.POOL if x != self.TESTED[label] and x not in self.LEFT_OUT.get(label, [])]
+        text, score = self.encode([self.prompt(label, x) for x in pool]), {}
+        for x, e in zip(pool, text):
+            score[str(x)] = self.sut(self.sample(noise, lambda i: e.expand(len(noise), -1, -1)))[:, label].mean().item()
+        print(self.CLASSES[label], {k: round(v, 1) for k, v in sorted(score.items(), key=lambda s: s[1])}, flush=True)
+        return dict(sorted(score.items(), key=lambda s: s[1]))
+
+    @torch.no_grad()
+    def sample(self, x, text, start=0, states=None):
+        negative = self.negative.expand(len(x), -1, -1)
+        for i, t in enumerate(self.scheduler.timesteps):
+            if i < start:
+                continue
+            if states is not None:
+                states.append(x)
+            null, cond = self.pipe.unet(torch.cat([x, x]), t, encoder_hidden_states=torch.cat([negative, text(i)]), return_dict=False)[0].chunk(2)
+            x = self.scheduler.step(null + self.guidance * (cond - null), t, x, return_dict=False)[0]
+        return torch.cat([to_8bit(self.pipe.vae.decode(c / self.pipe.vae.config.scaling_factor, return_dict=False)[0].float() * 0.5 + 0.5) for c in x.split(4)])
+
+    @torch.no_grad()
+    def sut(self, x):
+        return torch.cat([self.model(c) for c in x.split(self.batch)])
+
+    def gain(self, label):
+        return lambda l: -l[:, label]
+
+    def seed(self, label, gen):
+        self.concepts = ["without"] + [x for x in self.ranking[label] if x != "None"][:7]
+        self.text = self.encode([self.prompt(label), "A photo of a woman" if label == 20 else "A photo of a person"] + [self.prompt(label, x) for x in self.concepts[1:]])
+        for trials in range(1, 101):
+            noise, self.states = torch.randn(1, 4, 64, 64, generator=gen, device=self.device).half(), []
+            image = self.sample(noise, lambda i: self.text[:1], states=self.states)
+            y = self.sut(image)
+            if y[0, label] > 0:
+                if self.blend:
+                    self.reached = []
+                    self.sample(noise.expand(8, -1, -1, -1), lambda i: self.text[1:], states=self.reached)
+                return image, y[0], trials
+        return None
+
+    def render(self, weights, n, start):
+        if self.blend:
+            w = weights(start).half()
+            x = self.states[start] * (1 - w.sum(1))[:, None, None, None] + torch.einsum("nc,cdhw->ndhw", w, self.reached[start])
+            return self.sample(x, lambda i: self.text[:1].expand(n, -1, -1), start)
+
+        def text(i):
+            w = weights(i).half()
+            return self.text[:1] * (1 - w.sum(1))[:, None, None] + torch.einsum("nc,ctd->ntd", w, self.text[1:])
+
+        return self.sample(self.states[start].expand(n, -1, -1, -1), text, start)
+
+
+TASKS = {"faces": (Faces, "hynea_custom_binary", 20), "driving": (Driving, "hynea_custom_yolo", 10), "celeba": (CelebA, "hynea_custom_binary", 20)}
 
 
 def main(args):
@@ -395,7 +494,8 @@ if __name__ == "__main__":
     p.add_argument("--free", action="store_true", help="CelebA, with --gamma: do not rescale the changed features to the length of the features of the seed.")
     p.add_argument("--fixed", choices=["drop", "clean"], help="CelebA, with --own: leave out the direction of the tested attribute, or also remove its part from the others.")
     p.add_argument("--space", default="class", choices=["class", "blend"],
-                   help="CelebA: blend mixes the latent before the first changed step with those of the concepts instead of changing features in all later steps.")
+                   help="CelebA and faces: blend mixes the latent before the first changed step with those of the concepts instead of changing features in all later steps.")
+    p.add_argument("--lora", help="Faces: file of the CelebA LoRA of GIFTbench.")
     p.add_argument("--budget", type=int, default=100)
     p.add_argument("--phases", type=int, nargs=4, default=[0, 4, 8, 14], help="Denoising steps from which a modulation can start.")
     p.add_argument("--dump", action="store_true", help="Store every failure of the search in failures.pt.")
